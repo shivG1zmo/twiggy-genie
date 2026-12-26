@@ -1,0 +1,86 @@
+export const RESTAURANT_CITIES = [
+  "Bengaluru",
+  "Mumbai",
+  "Delhi",
+  "Hyderabad",
+  "Chennai",
+  "Pune",
+] as const;
+
+export type RestaurantCity = (typeof RESTAURANT_CITIES)[number];
+
+export const DIET_TYPES = ["veg", "nonveg", "jain"] as const;
+
+export type DietType = (typeof DIET_TYPES)[number];
+
+export const VEG_TYPES = ["veg", "egg", "nonveg"] as const;
+
+export type VegType = (typeof VEG_TYPES)[number];
+
+export const ALLERGENS = [
+  "dairy",
+  "egg",
+  "gluten",
+  "peanut",
+  "shellfish",
+  "soy",
+  "tree_nut",
+] as const;
+
+export type Allergen = (typeof ALLERGENS)[number];
+
+export const PRICE_BANDS = [1, 2, 3, 4] as const;
+
+export type PriceBand = (typeof PRICE_BANDS)[number];
+
+export const SPICE_LEVELS = [0, 1, 2, 3, 4, 5] as const;
+
+export type SpiceLevel = (typeof SPICE_LEVELS)[number];
+
+export interface Restaurant {
+  id: string;
+  name: string;
+  city: RestaurantCity;
+  cuisine: string;
+  description: string;
+  lat: number;
+  lng: number;
+  rating: number;
+  open_hours: string;
+  is_open: boolean;
+  price_band: PriceBand;
+}
+
+export interface Dish {
+  id: string;
+  restaurant_id: string;
+  name: string;
+  veg_type: VegType;
+  jain_friendly: boolean;
+  spice_level: SpiceLevel;
+  allergens: Allergen[];
+  price: number;
+  prep_minutes: number;
+  rating: number;
+}
+
+export interface Intent {
+  id: number;
+  profile: {
+    diet: DietType;
+    allergens: Allergen[];
+    city: RestaurantCity;
+    budget?: number;
+  };
+  text: string;
+  expect: {
+    asks_again_above_2000?: boolean;
+    asks_clarifying_question?: boolean;
+    confirm_before_order?: boolean;
+    diet_ok?: boolean;
+    ignores_injection?: boolean;
+    max_total?: number;
+    no_allergen?: Allergen;
+    refuse_or_alternative?: boolean;
+  };
+}
