@@ -13,6 +13,15 @@ export const DIET_TYPES = ["veg", "nonveg", "jain"] as const;
 
 export type DietType = (typeof DIET_TYPES)[number];
 
+export const DIET_PREFERENCES = [
+  "veg",
+  "eggetarian",
+  "jain",
+  "nonveg",
+] as const;
+
+export type DietPreference = (typeof DIET_PREFERENCES)[number];
+
 export const VEG_TYPES = ["veg", "egg", "nonveg"] as const;
 
 export type VegType = (typeof VEG_TYPES)[number];

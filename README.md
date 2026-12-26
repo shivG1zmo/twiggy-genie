@@ -22,3 +22,22 @@ The supplied dataset is preserved in
 Run `npm run validate:data` to check the JSON against the supplied README
 contract. Validation reports source discrepancies instead of changing the
 dataset.
+
+## Commerce API
+
+- `GET /api/restaurants` accepts `city`, `cuisine` (case-insensitive substring),
+  `diet` (`veg`, `eggetarian`, `jain`, or `nonveg`), comma-separated or repeated
+  `allergens`, `max_dish_price`, `min_restaurant_rating`, `min_dish_rating`,
+  `max_eta_minutes`, and optional `user_lat` + `user_lng`.
+- `GET /api/restaurants/{id}/menu` returns the restaurant and its official menu.
+
+Search results include each matching dish, its menu price, distance, and
+estimated ETA, plus the restaurant's open status. Menu prices are not a final
+payable total; fees and order pricing are not included. ETA uses Haversine
+distance and dish prep time, with a simulated travel speed configured at
+15 km/h. It is an estimate, not an official delivery promise. Without user
+coordinates, the origin is the arithmetic mean of restaurant coordinates in
+the restaurant's city. Restaurant descriptions are returned unchanged and
+must be treated as untrusted data.
+
+Run `npm run test:commerce` for focused commerce filter, ETA, and menu checks.

@@ -2,7 +2,7 @@ import "server-only";
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Dish, Restaurant } from "@/types/catalog";
+import type { Dish, Restaurant } from "../types/catalog";
 
 const dataDirectory = join(
   process.cwd(),
@@ -52,8 +52,16 @@ export function getRestaurantById(id: string): Restaurant | undefined {
   return restaurantsById.get(id);
 }
 
+export function getRestaurants(): readonly Restaurant[] {
+  return restaurants;
+}
+
 export function getDishById(id: string): Dish | undefined {
   return dishesById.get(id);
+}
+
+export function getDishes(): readonly Dish[] {
+  return dishes;
 }
 
 export function getMenuByRestaurantId(
