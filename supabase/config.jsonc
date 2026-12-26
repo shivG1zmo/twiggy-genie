@@ -1,0 +1,4 @@
+{
+  "$schema": "https://supabase.com/schemas/config.json",
+  "project_id": "twiggy-genie",
+}

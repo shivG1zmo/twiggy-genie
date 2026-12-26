@@ -41,3 +41,32 @@ the restaurant's city. Restaurant descriptions are returned unchanged and
 must be treated as untrusted data.
 
 Run `npm run test:commerce` for focused commerce filter, ETA, and menu checks.
+
+## Supabase evaluation authentication
+
+Configure these variables in `.env.local`:
+
+- `NEXT_PUBLIC_SUPABASE_URL`: Supabase project URL.
+- `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`: publishable key used for the user
+  sign-in call.
+- `SUPABASE_SECRET_KEY`: server-only secret key used to create users and
+  profiles. Never expose it to browser code or prefix it with `NEXT_PUBLIC_`.
+
+`POST /api/eval/token` accepts a validated profile (`diet`, `allergens`, `city`,
+and `budget`) and returns only the new user's access token. Each successful
+request creates a fresh confirmed evaluation account and its profile.
+
+The profile schema is defined in
+`supabase/migrations/20261227030318_create_profiles.sql`. To apply it later,
+install the Supabase CLI, authenticate and link this local project to the
+intended remote project, then run the migration manually:
+
+```bash
+supabase login
+supabase link --project-ref <project-ref>
+supabase db push --linked
+```
+
+These steps are intentionally manual; this repository does not configure
+automatic migration deployment. Run `npm run test:eval-token` for profile
+validation and endpoint response tests; the tests do not create Supabase users.
