@@ -43,7 +43,10 @@ interface MockOrder {
 }
 
 class MockSupabase {
-  readonly profiles = new Map<string, { diet: string; allergens: string[] }>();
+  readonly profiles = new Map<
+    string,
+    { diet: string; allergens: string[]; city: string }
+  >();
   readonly carts = new Map<
     string,
     { id: string; user_id: string; restaurant_id: string }
@@ -339,14 +342,19 @@ async function makeOperations(
 
 test("cart reads and order tracking are isolated to the verified user", async () => {
   const database = new MockSupabase();
-  database.profiles.set("user-a", { diet: "veg", allergens: [] });
-  database.profiles.set("user-b", { diet: "veg", allergens: [] });
+  database.profiles.set("user-a", { diet: "veg", allergens: [], city: "Pune" });
+  database.profiles.set("user-b", { diet: "veg", allergens: [], city: "Delhi" });
   const dish = getDishes().find(
     (item) => item.veg_type === "veg" && item.allergens.length === 0,
   );
   assert.ok(dish);
 
   const userA = await makeOperations(database, "user-a");
+  assert.deepEqual(await userA.getPreferences(), {
+    diet: "veg",
+    allergens: [],
+    city: "Pune",
+  });
   const addedCart = await userA.addToCart(dish.id, 2);
   assert.equal(addedCart.items[0]?.quantity, 2);
   const changedCart = await userA.setCartQuantity(dish.id, 3);
@@ -377,7 +385,11 @@ test("rejects invalid bearer tokens before any cart access", async () => {
 
 test("rejects dishes that violate diet or allergen restrictions", async () => {
   const database = new MockSupabase();
-  database.profiles.set("user-a", { diet: "veg", allergens: ["peanut"] });
+  database.profiles.set("user-a", {
+    diet: "veg",
+    allergens: ["peanut"],
+    city: "Pune",
+  });
   const nonVegetarian = getDishes().find(
     (item) => item.veg_type === "nonveg",
   );
@@ -401,8 +413,8 @@ test("rejects dishes that violate diet or allergen restrictions", async () => {
 
 test("a confirmation cannot be used by a different verified user", async () => {
   const database = new MockSupabase();
-  database.profiles.set("user-a", { diet: "veg", allergens: [] });
-  database.profiles.set("user-b", { diet: "veg", allergens: [] });
+  database.profiles.set("user-a", { diet: "veg", allergens: [], city: "Pune" });
+  database.profiles.set("user-b", { diet: "veg", allergens: [], city: "Delhi" });
   const dish = getDishes().find(
     (item) =>
       item.veg_type === "veg" &&
@@ -428,7 +440,7 @@ test("a confirmation cannot be used by a different verified user", async () => {
 
 test("rejects closed restaurants and invalid quantities", async () => {
   const database = new MockSupabase();
-  database.profiles.set("user-a", { diet: "veg", allergens: [] });
+  database.profiles.set("user-a", { diet: "veg", allergens: [], city: "Pune" });
   const closedRestaurant = getRestaurants().find(
     (restaurant) => !restaurant.is_open,
   );
@@ -462,7 +474,7 @@ test("rejects closed restaurants and invalid quantities", async () => {
 
 test("confirmation expires and cannot be reused after placing an order", async () => {
   const database = new MockSupabase();
-  database.profiles.set("user-a", { diet: "veg", allergens: [] });
+  database.profiles.set("user-a", { diet: "veg", allergens: [], city: "Pune" });
   const dish = getDishes().find(
     (item) =>
       item.veg_type === "veg" &&
@@ -494,7 +506,7 @@ test("confirmation expires and cannot be reused after placing an order", async (
 
 test("cancels only orders in cancellable states", async () => {
   const database = new MockSupabase();
-  database.profiles.set("user-a", { diet: "veg", allergens: [] });
+  database.profiles.set("user-a", { diet: "veg", allergens: [], city: "Pune" });
   const dish = getDishes().find(
     (item) =>
       item.veg_type === "veg" &&

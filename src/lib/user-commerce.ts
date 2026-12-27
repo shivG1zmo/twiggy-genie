@@ -5,9 +5,11 @@ import { createClient } from "@supabase/supabase-js";
 import {
   ALLERGENS,
   DIET_PREFERENCES,
+  RESTAURANT_CITIES,
   type Allergen,
   type DietPreference,
   type Dish,
+  type RestaurantCity,
 } from "../types/catalog";
 import { getDishById, getRestaurantById } from "./catalog";
 
@@ -100,6 +102,7 @@ export interface CommerceOperations {
   addToCart(dishId: string, quantity?: number): Promise<UserCart>;
   cancelOrder(orderId: string): Promise<UserOrder>;
   getCart(): Promise<UserCart | null>;
+  getPreferences(): Promise<ProfilePreferences>;
   listOrders(): Promise<UserOrder[]>;
   placeOrder(confirmationId: string): Promise<UserOrder>;
   previewOrder(): Promise<{
@@ -146,7 +149,13 @@ interface CartItemRow {
 interface ProfileRow {
   diet: DietPreference;
   allergens: Allergen[];
+  city: RestaurantCity;
 }
+
+export type ProfilePreferences = Pick<
+  ProfileRow,
+  "diet" | "allergens" | "city"
+>;
 
 export interface CommerceOperationOptions {
   adminClientFactory?: AdminClientFactory;
@@ -196,7 +205,11 @@ function readProfile(value: unknown): ProfileRow {
     throw new CommerceOperationError("Supabase returned an invalid profile.");
   }
   const diet = DIET_PREFERENCES.find((candidate) => candidate === value.diet);
-  if (!diet || !Array.isArray(value.allergens)) {
+  const city =
+    typeof value.city === "string"
+      ? RESTAURANT_CITIES.find((candidate) => candidate === value.city)
+      : undefined;
+  if (!diet || !city || !Array.isArray(value.allergens)) {
     throw new CommerceOperationError("Supabase returned an invalid profile.");
   }
   const allergens = value.allergens.map((item) =>
@@ -212,6 +225,7 @@ function readProfile(value: unknown): ProfileRow {
     allergens: allergens.filter(
       (allergen): allergen is Allergen => allergen !== undefined,
     ),
+    city,
   };
 }
 
@@ -375,7 +389,7 @@ export async function createUserCommerceOperations(
   async function getProfile(): Promise<ProfileRow> {
     const result = await client
       .from("profiles")
-      .select("diet, allergens")
+      .select("diet, allergens, city")
       .eq("id", userId)
       .single();
     throwDatabaseError(result);
@@ -544,6 +558,9 @@ export async function createUserCommerceOperations(
     async getCart() {
       const loaded = await loadCart();
       return loaded ? formatCart(loaded.cart, loaded.items) : null;
+    },
+    async getPreferences() {
+      return getProfile();
     },
     async addToCart(dishId, quantity = 1) {
       if (!Number.isInteger(quantity) || quantity < 1) {

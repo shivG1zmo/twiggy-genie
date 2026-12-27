@@ -2,6 +2,9 @@
   "name": "twiggy-genie",
   "version": "0.1.0",
   "private": true,
+  "engines": {
+    "node": ">=22.18.0"
+  },
   "scripts": {
     "dev": "next dev",
     "build": "next build",
@@ -12,9 +15,11 @@
     "test:discovery": "node scripts/test-discovery.mjs",
     "test:eval-token": "node scripts/test-evaluation-token.mjs",
     "test:mcp": "node scripts/test-mcp.mjs",
-    "test:user-commerce": "node scripts/test-user-commerce.mjs"
+    "test:user-commerce": "node scripts/test-user-commerce.mjs",
+    "test:chat": "node scripts/test-chat.mjs"
   },
   "dependencies": {
+    "@google/genai": "^3.12.0",
     "@modelcontextprotocol/server": "^2.6.0",
     "@supabase/supabase-js": "^2.109.0",
     "next": "16.5.3",

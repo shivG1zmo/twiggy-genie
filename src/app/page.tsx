@@ -19,6 +19,7 @@ import {
 import RestaurantSearchResults, {
   type RestaurantSearchState,
 } from "./restaurant-search-results";
+import ChatAgent from "./chat-agent";
 
 const cities = RESTAURANT_CITIES.map((value) => ({ label: value, value }));
 const cuisines = [
@@ -557,6 +558,7 @@ export default function Home() {
           </aside>
         </div>
         <RestaurantSearchResults state={searchState} onRetry={findFood} />
+        <ChatAgent />
       </main>
 
       <footer className="page-footer">

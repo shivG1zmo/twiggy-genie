@@ -91,6 +91,9 @@ function createOperations(state: UserState, userId: string): CommerceOperations 
     async getCart() {
       return state.cart;
     },
+    async getPreferences() {
+      return { diet: "veg", allergens: [], city: "Bengaluru" };
+    },
     async listOrders() {
       return state.orders;
     },

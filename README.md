@@ -103,6 +103,13 @@ migrations manually later with the Supabase CLI commands above; do not run
 `npm run test:user-commerce` for mocked auth, cart, confirmation, and order
 transition tests. These tests do not create Supabase users or apply migrations.
 
+## Natural-language chat
+
+The chat uses Cloudflare Workers AI with the `@cf/zai-org/glm-4.7-flash` model through its OpenAI-compatible Chat Completions API. It requires Node.js 22.18 or later. Add `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` to `.env.local`; keep both server-only and never add a `NEXT_PUBLIC_` prefix. The API token only needs Workers AI read access for the account.
+
+The server sends the model the conversation, the chat profile's city, diet and allergens, and catalog details returned by the restaurant and menu tools. The browser's Supabase bearer token and Supabase keys are not sent to the model. Server-side tools enforce profile restrictions and filter menu results by the active price and spice limits. The model has no order-placement tool; placing an order requires a live preview and a standalone affirmative reply.
+
+Run `npm run test:chat` for mocked stream and confirmation-flow coverage; these tests do not make Cloudflare requests or create users or orders.
 ## Remote MCP server
 
 Twiggy Genie exposes its stateless Streamable HTTP MCP server at
