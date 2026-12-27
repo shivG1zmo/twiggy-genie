@@ -654,7 +654,10 @@ function HomeExperience({ account }: { account: AccountContext }) {
           hidden={experienceMode !== "ask"}
         >
           {account.accessToken && account.profile ? (
-            <ChatAgent accessToken={account.accessToken} />
+            <ChatAgent
+              accessToken={account.accessToken}
+              deliveryAddress={account.profile.address}
+            />
           ) : (
             <div className="chat-account-prompt">
               <div>
