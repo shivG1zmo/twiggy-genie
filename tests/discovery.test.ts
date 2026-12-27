@@ -7,6 +7,10 @@ import RestaurantSearchResults, {
   type RestaurantSearchState,
 } from "../src/app/restaurant-search-results";
 import { buildRestaurantSearchUrl } from "../src/lib/restaurant-search-request";
+import {
+  SPICE_CATEGORY_LEVELS,
+  SPICE_CATEGORY_VALUES,
+} from "../src/types/catalog";
 import type { RestaurantSearchResponse } from "../src/types/restaurant-search";
 
 const result: RestaurantSearchResponse = {
@@ -60,7 +64,7 @@ test("maps selected supported preferences to restaurant query parameters", () =>
     city: "Bengaluru",
     cuisine: "South Indian",
     diet: "eggetarian",
-    spiceLevel: 3,
+    spiceCategory: "medium",
     allergens: ["peanut", "tree_nut"],
     budget: "150-300",
     customBudget: "",
@@ -71,7 +75,7 @@ test("maps selected supported preferences to restaurant query parameters", () =>
   assert.equal(parsed.searchParams.get("city"), "Bengaluru");
   assert.equal(parsed.searchParams.get("cuisine"), "South Indian");
   assert.equal(parsed.searchParams.get("diet"), "eggetarian");
-  assert.equal(parsed.searchParams.get("spice_level"), "3");
+  assert.equal(parsed.searchParams.get("spice_category"), "medium");
   assert.deepEqual(parsed.searchParams.getAll("allergens"), [
     "peanut",
     "tree_nut",
@@ -84,8 +88,35 @@ test("maps selected supported preferences to restaurant query parameters", () =>
     "cuisine",
     "diet",
     "max_dish_price",
-    "spice_level",
+    "spice_category",
   ]);
+});
+
+test("maps every named spice category to its supported numeric levels", () => {
+  for (const category of SPICE_CATEGORY_VALUES) {
+    const url = buildRestaurantSearchUrl({
+      city: null,
+      cuisine: null,
+      diet: null,
+      spiceCategory: category,
+      allergens: [],
+      budget: null,
+      customBudget: "",
+    });
+    const params = new URL(url, "http://localhost").searchParams;
+
+    assert.equal(params.get("spice_category"), category);
+    assert.deepEqual(
+      SPICE_CATEGORY_LEVELS[category],
+      category === "mild"
+        ? [0, 1, 2]
+        : category === "medium"
+          ? [3]
+          : category === "spicy"
+            ? [4]
+            : [5],
+    );
+  }
 });
 
 test("maps bounded and custom budgets without inventing an open-ended cap", () => {
@@ -99,7 +130,7 @@ test("maps bounded and custom budgets without inventing an open-ended cap", () =
       city: null,
       cuisine: null,
       diet: null,
-      spiceLevel: null,
+      spiceCategory: null,
       allergens: [],
       budget,
       customBudget: budget === "custom" ? "275.5" : "",
@@ -116,7 +147,7 @@ test("maps bounded and custom budgets without inventing an open-ended cap", () =
         city: null,
         cuisine: null,
         diet: null,
-        spiceLevel: null,
+        spiceCategory: null,
         allergens: [],
         budget: "custom",
         customBudget: "",
@@ -149,6 +180,8 @@ test("renders actual restaurant and matching dish data", () => {
 
   assert.match(markup, /A Real Restaurant/);
   assert.match(markup, /Real menu dish/);
+  assert.match(markup, /Mild/);
+  assert.match(markup, /level 2/);
   assert.match(markup, /₹120/);
   assert.match(markup, /Est\. delivery 24 min/);
   assert.match(markup, /4\.5 rating/);

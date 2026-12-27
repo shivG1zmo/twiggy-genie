@@ -1,4 +1,4 @@
-import type { Dish, Restaurant } from "./catalog";
+import { SPICE_LEVELS, type Dish, type Restaurant } from "./catalog";
 
 export interface DishWithEstimate extends Dish {
   distance_km: number;
@@ -31,6 +31,8 @@ function isDishWithEstimate(value: unknown): value is DishWithEstimate {
     typeof value.id === "string" &&
     typeof value.name === "string" &&
     typeof value.veg_type === "string" &&
+    typeof value.spice_level === "number" &&
+    SPICE_LEVELS.some((level) => level === value.spice_level) &&
     typeof value.rating === "number" &&
     typeof value.price === "number" &&
     typeof value.eta_minutes === "number"

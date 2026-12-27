@@ -1,6 +1,10 @@
 "use client";
 
 import { useState } from "react";
+import {
+  SPICE_CATEGORY_LABELS,
+  spiceCategoryForLevel,
+} from "../types/catalog";
 import type {
   RestaurantSearchResponse,
   RestaurantWithMatches,
@@ -121,8 +125,13 @@ export default function RestaurantSearchResults({
                           {dish.name}
                           <span className="dish-meta">
                             {" "}
-                            · {dish.veg_type} · {dish.rating.toFixed(1)} rating
-                            · {dish.eta_minutes} min
+                            ·{" "}
+                            {SPICE_CATEGORY_LABELS[
+                              spiceCategoryForLevel(dish.spice_level)
+                            ]}{" "}
+                            · level {dish.spice_level} · {dish.veg_type} ·{" "}
+                            {dish.rating.toFixed(1)} rating · {dish.eta_minutes}{" "}
+                            min
                           </span>
                         </span>
                         <strong>₹{dish.price}</strong>
