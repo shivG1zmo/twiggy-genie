@@ -31,6 +31,14 @@ import { searchRestaurants } from "./commerce";
 
 const chatOrderingRequestSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("suggestions") }).strict(),
+  z.object({ action: z.literal("checkout_preview") }).strict(),
+  z
+    .object({
+      action: z.literal("place_order"),
+      confirmationId: z.string().min(20).max(128),
+    })
+    .strict(),
+  z.object({ action: z.literal("order_history") }).strict(),
   z
     .object({
       action: z.literal("message"),
@@ -85,6 +93,39 @@ function cartForClient(cart: UserCart | null) {
         total: cart.total,
       }
     : null;
+}
+
+function orderForClient(order: UserOrder) {
+  return {
+    ...order,
+    restaurant_name:
+      getRestaurantById(order.restaurant_id)?.name ?? order.restaurant_id,
+  };
+}
+
+function etaForPreview(
+  restaurantId: string,
+  items: UserCart["items"],
+): number {
+  const restaurant = getRestaurantById(restaurantId);
+  if (!restaurant) {
+    throw new CommerceOperationError("Order restaurant is not in the catalog.");
+  }
+
+  const match = searchRestaurants({ city: restaurant.city }).find(
+    (candidate) => candidate.restaurant.id === restaurantId,
+  );
+  const etaMinutes = items.map((item) =>
+    match?.dishes.find((dish) => dish.id === item.dish_id)?.eta_minutes,
+  );
+  if (etaMinutes.length === 0 || etaMinutes.some((eta) => eta === undefined)) {
+    throw new CommerceOperationError(
+      "Delivery estimates are unavailable for this order.",
+    );
+  }
+  return Math.max(
+    ...etaMinutes.filter((eta): eta is number => eta !== undefined),
+  );
 }
 
 function optionFor(
@@ -554,6 +595,49 @@ export function createChatOrderingPostHandler(
     }
 
     try {
+      if (parsed.data.action === "checkout_preview") {
+        const preview = await operations.previewOrder();
+        const restaurant = getRestaurantById(preview.restaurant_id);
+        if (!restaurant) {
+          throw new CommerceOperationError(
+            "Order restaurant is not in the catalog.",
+          );
+        }
+        return Response.json({
+          kind: "checkout_preview",
+          preview: {
+            ...preview,
+            restaurant_name: restaurant.name,
+            eta_minutes: etaForPreview(preview.restaurant_id, preview.items),
+            eta_note:
+              "Approximate estimate using restaurant prep time and the city-level distance origin.",
+          },
+        });
+      }
+
+      if (parsed.data.action === "place_order") {
+        const order = await operations.placeOrder(
+          parsed.data.confirmationId,
+        );
+        return Response.json({
+          kind: "order_placed",
+          order: orderForClient(order),
+        });
+      }
+
+      if (parsed.data.action === "order_history") {
+        const orders = await operations.listOrders();
+        return Response.json({
+          kind: "order_history",
+          orders: [...orders]
+            .sort(
+              (left, right) =>
+                Date.parse(right.created_at) - Date.parse(left.created_at),
+            )
+            .map(orderForClient),
+        });
+      }
+
       const preferences = await operations.getPreferences();
       if (parsed.data.action === "select") {
         const selectedDishId = parsed.data.dish_id;

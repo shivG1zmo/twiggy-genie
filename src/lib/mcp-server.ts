@@ -166,11 +166,11 @@ function authenticationRequired(): Response {
 async function toolResult<T extends object>(
   action: () => Promise<T> | T,
 ): Promise<
-  | { structuredContent: T }
+  | { structuredContent: T; content: [] }
   | { content: [{ type: "text"; text: string }]; isError: true }
 > {
   try {
-    return { structuredContent: await action() };
+    return { structuredContent: await action(), content: [] };
   } catch (error) {
     if (
       error instanceof CommerceOperationError ||
@@ -274,6 +274,26 @@ function createTwiggyMcpServer(
     ({ dish_id, quantity }) =>
       toolResult(async () => ({
         cart: await operations.addToCart(dish_id, quantity),
+      })),
+  );
+
+  server.registerTool(
+    "set_cart_quantity",
+    {
+      title: "Set cart quantity",
+      description:
+        "Set a catalog dish's quantity in the authenticated user's cart. Use zero to remove it.",
+      inputSchema: z
+        .object({
+          dish_id: z.string().min(1),
+          quantity: z.number().int().min(0).max(99),
+        })
+        .strict(),
+      outputSchema: cartOutputSchema,
+    },
+    ({ dish_id, quantity }) =>
+      toolResult(async () => ({
+        cart: await operations.setCartQuantity(dish_id, quantity),
       })),
   );
 

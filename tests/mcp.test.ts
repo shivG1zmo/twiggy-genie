@@ -307,6 +307,7 @@ test("publishes exactly the typed Twiggy tools without user ID inputs", async ()
       "place_order",
       "preview_order",
       "search_restaurants",
+      "set_cart_quantity",
       "track_order",
       "view_cart",
     ],

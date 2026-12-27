@@ -17,6 +17,7 @@
     "test:account-profile": "node scripts/test-account-profile.mjs",
     "test:mcp": "node scripts/test-mcp.mjs",
     "test:user-commerce": "node scripts/test-user-commerce.mjs",
+    "test:order-flow": "node scripts/test-order-flow.mjs",
     "test:chat": "node scripts/test-chat.mjs"
   },
   "dependencies": {

@@ -27,7 +27,8 @@ dataset.
 
 - `GET /api/restaurants` accepts `city`, `cuisine` (case-insensitive substring),
   `diet` (`veg`, `eggetarian`, `jain`, or `nonveg`), `spice_level` (an exact
-  dataset level), comma-separated or repeated `allergens`, `max_dish_price`,
+  numeric level) or `spice_category` (`mild`, `medium`, `spicy`, or
+  `very_spicy`), comma-separated or repeated `allergens`, `max_dish_price`,
   `min_restaurant_rating`, `min_dish_rating`, `max_eta_minutes`, and optional
   `user_lat` + `user_lng`.
 - `GET /api/restaurants/{id}/menu` returns the restaurant and its official menu.
@@ -41,13 +42,16 @@ coordinates, the origin is the arithmetic mean of restaurant coordinates in
 the restaurant's city. Restaurant descriptions are returned unchanged and
 must be treated as untrusted data.
 
-The discovery form sends city, cuisine, diet, spice level, and allergen
+The discovery form sends city, cuisine, diet, spice category, and allergen
 selections directly to this endpoint. Cuisine limits results to that menu
 category; dish-level filters keep non-matching dishes out of each restaurant
 result. Budget choices map to `max_dish_price` using the selected upper limit,
 which applies to an individual menu dish rather than a full order. The
 no-cap option adds no price filter. Mood, other preferences, and free-text
-notes remain visible in the brief but are not sent as filters.
+notes remain visible in the brief but are not sent as filters. Explore spice
+categories map Mild to levels 0–2, Medium to 3, Spicy to 4, and Very spicy to 5.
+In chat, Mild matches levels 0–2, Medium level 3, Spicy level 4, and Very
+spicy level 5. Numeric spice limits remain separate maximums.
 
 Run `npm run test:commerce` for focused commerce filter, ETA, and menu checks.
 Run `npm run test:discovery` for search request mapping and result-state checks.
@@ -116,8 +120,9 @@ Twiggy Genie exposes its stateless Streamable HTTP MCP server at
 `POST /mcp`. Every request must include
 `Authorization: Bearer <supabase-access-token>`; the server verifies the
 token and scopes all cart and order operations to its verified user. The MCP
-server provides `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`,
-`preview_order`, `place_order`, `track_order`, and `cancel_order`.
+server provides `search_restaurants`, `get_menu`, `add_to_cart`,
+`set_cart_quantity`, `view_cart`, `preview_order`, `place_order`, `track_order`,
+and `cancel_order`.
 
 To connect with MCP Inspector or another Streamable HTTP-compatible client,
 first call `POST /api/eval/token` with a valid evaluation profile and copy its

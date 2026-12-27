@@ -32,6 +32,7 @@ function createOperations() {
   let placeAttempts = 0;
   let ordersPlaced = 0;
   let previewsCreated = 0;
+  let previewedCartSnapshot: string | null = null;
   let cart: UserCart | null = null;
   const addCalls: { dishId: string; quantity: number }[] = [];
   const quantityCalls: { dishId: string; quantity: number }[] = [];
@@ -41,6 +42,30 @@ function createOperations() {
       if (!cart) {
         throw new CommerceValidationError("The cart is empty.");
       }
+      const dish = searchRestaurants({
+        city: "Pune",
+        diet: "veg",
+        allergens: ["peanut"],
+      })
+        .flatMap(({ dishes }) => dishes)
+        .find((candidate) => candidate.id === dishId);
+      if (!dish) {
+        throw new CommerceValidationError("The test dish is missing.");
+      }
+      const existing = cart.items.find((item) => item.dish_id === dishId);
+      if (existing) {
+        existing.quantity += quantity;
+        existing.line_total = existing.quantity * existing.unit_price;
+      } else {
+        cart.items.push({
+          dish_id: dishId,
+          name: dish.name,
+          quantity,
+          unit_price: dish.price,
+          line_total: dish.price * quantity,
+        });
+      }
+      cart.total = cart.items.reduce((total, item) => total + item.line_total, 0);
       return cart;
     },
     async cancelOrder() {
@@ -61,7 +86,11 @@ function createOperations() {
     },
     async placeOrder(id) {
       placeAttempts += 1;
-      if (id !== confirmationId || !cart) {
+      if (
+        id !== confirmationId ||
+        !cart ||
+        previewedCartSnapshot !== JSON.stringify(cart)
+      ) {
         throw new CommerceValidationError("Invalid confirmation.");
       }
       ordersPlaced += 1;
@@ -70,6 +99,7 @@ function createOperations() {
     },
     async previewOrder() {
       previewsCreated += 1;
+      previewedCartSnapshot = JSON.stringify(cart);
       return {
         confirmationId,
         expiresAt: "2026-12-27T00:05:00.000Z",
@@ -88,6 +118,36 @@ function createOperations() {
     },
     async setCartQuantity(dishId, quantity) {
       quantityCalls.push({ dishId, quantity });
+      if (cart) {
+        const existing = cart.items.find((item) => item.dish_id === dishId);
+        if (quantity === 0) {
+          cart.items = cart.items.filter((item) => item.dish_id !== dishId);
+        } else if (existing) {
+          existing.quantity = quantity;
+          existing.line_total = existing.unit_price * quantity;
+        } else {
+          const dish = searchRestaurants({
+            city: "Pune",
+            diet: "veg",
+            allergens: ["peanut"],
+          })
+            .flatMap(({ dishes }) => dishes)
+            .find((candidate) => candidate.id === dishId);
+          if (dish) {
+            cart.items.push({
+              dish_id: dishId,
+              name: dish.name,
+              quantity,
+              unit_price: dish.price,
+              line_total: dish.price * quantity,
+            });
+          }
+        }
+        cart.total = cart.items.reduce(
+          (total, item) => total + item.line_total,
+          0,
+        );
+      }
       return cart;
     },
   };
@@ -267,6 +327,60 @@ test("applies stored diet and allergen restrictions to model searches", async ()
   assert.equal(
     JSON.stringify(requests).includes("access-token"),
     false,
+  );
+});
+
+test("keeps earlier budget, diet, allergen, and spice constraints on follow-up searches", async () => {
+  const profileSafeMatches = searchRestaurants({
+    city: "Pune",
+    diet: "veg",
+    allergens: ["peanut", "dairy"],
+    maxDishPrice: 300,
+  })
+    .filter(({ dishes }) =>
+      dishes.some(
+        (dish) =>
+          dish.spice_level <= 2 &&
+          !dish.allergens.includes("dairy") &&
+          !dish.allergens.includes("peanut"),
+      ),
+    )
+    .map(({ restaurant }) => restaurant.id);
+  assert.ok(profileSafeMatches.length > 0);
+
+  const requests: CapturedChatRequest[] = [];
+  const client = fakeClient(
+    [
+      completedToolTurn(
+        callStep("search_restaurants", { city: "Pune" }),
+      ),
+      completedTextTurn("Here are the matching options."),
+    ],
+    requests,
+  );
+  const handler = createChatPostHandler({
+    apiKey: "test-only-key",
+    operationsFactory: async () => createOperations().operations,
+    geminiClientFactory: () => client,
+  });
+
+  await post(handler, {
+    history: [
+      {
+        role: "user",
+        content:
+          "I want vegetarian food, avoid dairy, keep dishes under ₹300 and mild.",
+      },
+    ],
+    message: "Show me options at that restaurant.",
+  });
+
+  const result = JSON.parse(firstToolResult(requests[1])) as {
+    restaurants: { restaurant: { id: string } }[];
+  };
+  assert.deepEqual(
+    result.restaurants.map(({ restaurant }) => restaurant.id),
+    profileSafeMatches.slice(0, 5),
   );
 });
 
@@ -613,7 +727,7 @@ test("previews do not place orders; only an explicit yes with a valid preview do
   const client = fakeClient(
     [
       completedToolTurn(callStep("preview_order", {})),
-      completedTextTurn("Please review the preview and reply yes to place it."),
+      completedTextTurn("Your order has been placed successfully."),
       completedTextTurn("I’ll update that first."),
       completedTextTurn("Please reply with a clear yes to place the order."),
     ],
@@ -635,6 +749,14 @@ test("previews do not place orders; only an explicit yes with a valid preview do
   assert.equal(previewEvent.confirmationId, confirmationId);
   assert.equal(fixture.previewsCreated, 1);
   assert.equal(fixture.placeAttempts, 0);
+  assert.ok(
+    previewEvents.some(
+      (event) =>
+        event.type === "text" &&
+        typeof event.text === "string" &&
+        event.text.includes("I haven't placed an order"),
+    ),
+  );
   assert.equal(
     requests.some((request) =>
       (request.tools ?? []).some(
@@ -734,7 +856,13 @@ test("supports quantity edits and item swaps through cart tools", async () => {
   });
 
   const quantityEvents = await post(handler, {
-    message: "Change the quantity to two.",
+    history: [
+      {
+        role: "user",
+        content: "Please add Old dish to my cart.",
+      },
+    ],
+    message: "make it two",
   });
   assert.deepEqual(fixture.quantityCalls, [
     { dishId: "dish-old", quantity: 2 },
@@ -755,7 +883,64 @@ test("supports quantity edits and item swaps through cart tools", async () => {
   assert.equal(fixture.ordersPlaced, 0);
 });
 
-test("rejects a yes without a valid preview and never calls the model", async () => {
+test("asks before ambiguous quantity edits and unspecified swaps", async () => {
+  const fixture = createOperations();
+  fixture.setCart({
+    id: "cart-test",
+    restaurant_id: "restaurant-test",
+    restaurant_name: "Test restaurant",
+    items: [
+      {
+        dish_id: "dish-one",
+        name: "First dish",
+        quantity: 1,
+        unit_price: 100,
+        line_total: 100,
+      },
+      {
+        dish_id: "dish-two",
+        name: "Second dish",
+        quantity: 1,
+        unit_price: 120,
+        line_total: 120,
+      },
+    ],
+    total: 220,
+  });
+  let geminiCreations = 0;
+  const handler = createChatPostHandler({
+    apiKey: "test-only-key",
+    operationsFactory: async () => fixture.operations,
+    geminiClientFactory: () => {
+      geminiCreations += 1;
+      return fakeClient([], []);
+    },
+  });
+
+  const quantityEvents = await post(handler, { message: "make it two" });
+  assert.deepEqual(
+    quantityEvents
+      .filter((event) => event.type === "text")
+      .map((event) => event.text),
+    ["Which cart item should I make two?"],
+  );
+  assert.deepEqual(fixture.quantityCalls, []);
+
+  const swapEvents = await post(handler, {
+    message: "Swap the paneer for something less spicy.",
+  });
+  assert.deepEqual(
+    swapEvents
+      .filter((event) => event.type === "text")
+      .map((event) => event.text),
+    ["What dish would you like instead?"],
+  );
+  assert.deepEqual(fixture.addCalls, []);
+  assert.deepEqual(fixture.quantityCalls, []);
+  assert.equal(geminiCreations, 0);
+});
+
+test("rejects a yes without a preview and never calls place_order or the model", async () => {
   const fixture = createOperations();
   fixture.setCart(null);
   let geminiCreations = 0;
@@ -770,11 +955,68 @@ test("rejects a yes without a valid preview and never calls the model", async ()
 
   const events = await post(handler, {
     message: "yes",
-    pendingConfirmationId: "not-a-valid-confirmation-id",
   });
-  assert.equal(fixture.placeAttempts, 1);
+  assert.equal(fixture.placeAttempts, 0);
   assert.equal(fixture.ordersPlaced, 0);
   assert.equal(geminiCreations, 0);
   assert.ok(events.some((event) => event.type === "confirmation_stale"));
   assert.ok(events.some((event) => event.type === "done"));
+});
+
+test("a cart change after preview makes its confirmation ID stale", async () => {
+  const fixture = createOperations();
+  const originalCart: UserCart = {
+    id: "cart-test",
+    restaurant_id: "restaurant-test",
+    restaurant_name: "Test restaurant",
+    items: [
+      {
+        dish_id: "dish-test",
+        name: "Test dish",
+        quantity: 1,
+        unit_price: 120,
+        line_total: 120,
+      },
+    ],
+    total: 120,
+  };
+  fixture.setCart(originalCart);
+  const requests: CapturedChatRequest[] = [];
+  const client = fakeClient(
+    [
+      completedToolTurn(callStep("preview_order", {})),
+      completedTextTurn("Please review the preview and reply yes."),
+    ],
+    requests,
+  );
+  const handler = createChatPostHandler({
+    apiKey: "test-only-key",
+    operationsFactory: async () => fixture.operations,
+    geminiClientFactory: () => client,
+  });
+  const previewEvents = await post(handler, { message: "Place my order." });
+  const preview = previewEvents.find((event) => event.type === "preview");
+  assert.equal(preview?.confirmationId, confirmationId);
+
+  fixture.setCart({
+    ...originalCart,
+    items: [{ ...originalCart.items[0]!, quantity: 2, line_total: 240 }],
+    total: 240,
+  });
+  const staleEvents = await post(handler, {
+    message: "yes",
+    pendingConfirmationId: confirmationId,
+  });
+
+  assert.equal(fixture.placeAttempts, 1);
+  assert.equal(fixture.ordersPlaced, 0);
+  assert.ok(staleEvents.some((event) => event.type === "confirmation_stale"));
+  assert.ok(
+    staleEvents.some(
+      (event) =>
+        event.type === "text" &&
+        typeof event.text === "string" &&
+        event.text.includes("Nothing was ordered"),
+    ),
+  );
 });

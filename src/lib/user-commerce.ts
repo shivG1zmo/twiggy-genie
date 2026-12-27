@@ -92,7 +92,7 @@ export interface UserOrder {
 
 export type OrderStatus =
   | "placed"
-  | "confirmed"
+  | "accepted"
   | "preparing"
   | "out_for_delivery"
   | "delivered"
@@ -289,7 +289,7 @@ function readOrderItem(value: unknown): UserCartItem {
 function isOrderStatus(value: string): value is OrderStatus {
   return [
     "placed",
-    "confirmed",
+    "accepted",
     "preparing",
     "out_for_delivery",
     "delivered",
@@ -692,6 +692,12 @@ export async function createUserCommerceOperations(
       return readOrder(result.data);
     },
     async listOrders() {
+      const simulation = await adminClient.rpc(
+        "simulate_user_order_progress",
+        { p_user_id: userId },
+      );
+      throwDatabaseError(simulation);
+
       const result = await client
         .from("orders")
         .select(

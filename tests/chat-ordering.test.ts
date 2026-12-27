@@ -20,7 +20,12 @@ function createOperations(
   orders: UserOrder[] = [],
   pastOrdersUnavailable = false,
 ) {
+  const confirmationId = "checkout-confirmation-id-long-enough";
   const addedDishIds: string[] = [];
+  const storedOrders = [...orders];
+  let previewCount = 0;
+  let placementCount = 0;
+  let historyCount = 0;
   let cart: UserCart | null = null;
   const operations: CommerceOperations = {
     async addToCart(dishId) {
@@ -59,22 +64,64 @@ function createOperations(
       return preferences;
     },
     async listOrders() {
+      historyCount += 1;
       if (pastOrdersUnavailable) {
         throw new CommerceOperationError("Past orders could not be loaded.");
       }
-      return orders;
+      return storedOrders;
     },
-    async placeOrder() {
-      throw new Error("Unexpected placeOrder call.");
+    async placeOrder(requestedConfirmationId) {
+      placementCount += 1;
+      if (
+        requestedConfirmationId !== confirmationId ||
+        !cart ||
+        cart.items.length === 0
+      ) {
+        throw new Error("The checkout confirmation is invalid.");
+      }
+      const order: UserOrder = {
+        id: "order-checkout-1",
+        restaurant_id: cart.restaurant_id,
+        status: "placed",
+        items: cart.items,
+        total: cart.total,
+        created_at: "2026-12-27T12:00:00.000Z",
+        updated_at: "2026-12-27T12:00:00.000Z",
+      };
+      storedOrders.unshift(order);
+      cart = { ...cart, items: [], total: 0 };
+      return order;
     },
     async previewOrder() {
-      throw new Error("Unexpected previewOrder call.");
+      previewCount += 1;
+      if (!cart || cart.items.length === 0) {
+        throw new Error("Cannot preview an empty cart.");
+      }
+      return {
+        confirmationId,
+        expiresAt: "2026-12-27T12:05:00.000Z",
+        restaurant_id: cart.restaurant_id,
+        items: cart.items,
+        total: cart.total,
+      };
     },
     async setCartQuantity() {
       throw new Error("Unexpected setCartQuantity call.");
     },
   };
-  return { operations, addedDishIds };
+  return {
+    operations,
+    addedDishIds,
+    get previewCount() {
+      return previewCount;
+    },
+    get placementCount() {
+      return placementCount;
+    },
+    get historyCount() {
+      return historyCount;
+    },
+  };
 }
 
 async function post(
@@ -325,3 +372,70 @@ test("profile and menu suggestions remain available when order history fails", a
   assert.ok(result.suggestions.length > 0);
   assert.deepEqual(fixture.addedDishIds, []);
 });
+
+test("checkout previews without placing, places explicitly, and refreshes user orders", async () => {
+  const profile: ProfilePreferences = {
+    diet: "veg",
+    allergens: [],
+    city: "Pune",
+    budget: 500,
+  };
+  const fixture = createOperations(profile);
+  const handler = createChatOrderingPostHandler(async () => fixture.operations);
+  const dish = searchRestaurants({
+    city: profile.city,
+    diet: profile.diet,
+    allergens: profile.allergens,
+    maxDishPrice: profile.budget,
+  })
+    .find(({ restaurant }) => restaurant.is_open)
+    ?.dishes[0];
+  assert.ok(dish);
+  await fixture.operations.addToCart(dish.id);
+
+  const previewResponse = await post(handler, { action: "checkout_preview" });
+  assert.equal(previewResponse.status, 200);
+  const previewResult = (await previewResponse.json()) as {
+    kind: string;
+    preview: {
+      confirmationId: string;
+      items: { dish_id: string }[];
+      total: number;
+      eta_minutes: number;
+      restaurant_name: string;
+    };
+  };
+  assert.equal(previewResult.kind, "checkout_preview");
+  assert.equal(previewResult.preview.items[0]?.dish_id, dish.id);
+  assert.equal(previewResult.preview.total, dish.price);
+  assert.ok(previewResult.preview.eta_minutes > 0);
+  assert.ok(previewResult.preview.restaurant_name);
+  assert.equal(fixture.previewCount, 1);
+  assert.equal(fixture.placementCount, 0);
+
+  const placementResponse = await post(handler, {
+    action: "place_order",
+    confirmationId: previewResult.preview.confirmationId,
+  });
+  assert.equal(placementResponse.status, 200);
+  const placementResult = (await placementResponse.json()) as {
+    kind: string;
+    order: { id: string; status: string; restaurant_name: string };
+  };
+  assert.equal(placementResult.kind, "order_placed");
+  assert.equal(placementResult.order.status, "placed");
+  assert.ok(placementResult.order.restaurant_name);
+  assert.equal(fixture.placementCount, 1);
+
+  const historyResponse = await post(handler, { action: "order_history" });
+  assert.equal(historyResponse.status, 200);
+  const historyResult = (await historyResponse.json()) as {
+    kind: string;
+    orders: { id: string; status: string }[];
+  };
+  assert.equal(historyResult.kind, "order_history");
+  assert.equal(historyResult.orders[0]?.id, placementResult.order.id);
+  assert.equal(historyResult.orders[0]?.status, "placed");
+  assert.equal(fixture.historyCount, 1);
+});
+

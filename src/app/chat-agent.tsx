@@ -23,6 +23,34 @@ type Preview = {
   expiresAt: string;
 };
 
+type CheckoutPreview = Preview & {
+  confirmationId: string;
+  restaurant_name: string;
+  eta_minutes: number;
+  eta_note: string;
+};
+
+const orderStages = [
+  "placed",
+  "accepted",
+  "preparing",
+  "out_for_delivery",
+  "delivered",
+] as const;
+
+type OrderStatus = (typeof orderStages)[number] | "cancelled";
+
+type Order = {
+  id: string;
+  restaurant_id: string;
+  restaurant_name: string;
+  status: OrderStatus;
+  items: CartItem[];
+  total: number;
+  created_at: string;
+  updated_at: string;
+};
+
 type DishOption = {
   dish_id: string;
   restaurant_id: string;
@@ -107,6 +135,80 @@ function previewValue(value: unknown): Preview | undefined {
   return { restaurant_id, items, total, expiresAt };
 }
 
+function checkoutPreviewValue(value: unknown): CheckoutPreview | undefined {
+  if (
+    !eventValue(value) ||
+    typeof value.confirmationId !== "string" ||
+    typeof value.restaurant_id !== "string" ||
+    typeof value.restaurant_name !== "string" ||
+    !Array.isArray(value.items) ||
+    !value.items.every(isCartItem) ||
+    typeof value.total !== "number" ||
+    typeof value.expiresAt !== "string" ||
+    typeof value.eta_minutes !== "number" ||
+    typeof value.eta_note !== "string"
+  ) {
+    return undefined;
+  }
+  return {
+    confirmationId: value.confirmationId,
+    restaurant_id: value.restaurant_id,
+    restaurant_name: value.restaurant_name,
+    items: value.items,
+    total: value.total,
+    expiresAt: value.expiresAt,
+    eta_minutes: value.eta_minutes,
+    eta_note: value.eta_note,
+  };
+}
+
+function isOrderStatus(value: unknown): value is OrderStatus {
+  return (
+    typeof value === "string" &&
+    [...orderStages, "cancelled"].some((status) => status === value)
+  );
+}
+
+function orderValue(value: unknown): Order | undefined {
+  if (!eventValue(value)) {
+    return undefined;
+  }
+  const status = isOrderStatus(value.status) ? value.status : undefined;
+  if (
+    typeof value.id !== "string" ||
+    typeof value.restaurant_id !== "string" ||
+    typeof value.restaurant_name !== "string" ||
+    !status ||
+    !Array.isArray(value.items) ||
+    !value.items.every(isCartItem) ||
+    typeof value.total !== "number" ||
+    typeof value.created_at !== "string" ||
+    typeof value.updated_at !== "string"
+  ) {
+    return undefined;
+  }
+  return {
+    id: value.id,
+    restaurant_id: value.restaurant_id,
+    restaurant_name: value.restaurant_name,
+    status,
+    items: value.items,
+    total: value.total,
+    created_at: value.created_at,
+    updated_at: value.updated_at,
+  };
+}
+
+function ordersValue(value: unknown): Order[] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  const orders = value.map(orderValue);
+  return orders.some((order) => order === undefined)
+    ? undefined
+    : orders.filter((order): order is Order => order !== undefined);
+}
+
 function dishOptionValue(value: unknown): DishOption | undefined {
   if (
     !eventValue(value) ||
@@ -137,8 +239,10 @@ function dishOptionValue(value: unknown): DishOption | undefined {
 
 export default function ChatAgent({
   accessToken,
+  deliveryAddress,
 }: {
   accessToken: string;
+  deliveryAddress: string;
 }) {
   const [message, setMessage] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>([
@@ -160,6 +264,15 @@ export default function ChatAgent({
   const [cartError, setCartError] = useState("");
   const [preview, setPreview] = useState<Preview | null>(null);
   const [pendingConfirmationId, setPendingConfirmationId] = useState("");
+  const [checkoutPreview, setCheckoutPreview] =
+    useState<CheckoutPreview | null>(null);
+  const [checkoutBusy, setCheckoutBusy] = useState(false);
+  const [checkoutError, setCheckoutError] = useState("");
+  const [showOrders, setShowOrders] = useState(false);
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [ordersBusy, setOrdersBusy] = useState(false);
+  const [ordersError, setOrdersError] = useState("");
+  const [placedOrder, setPlacedOrder] = useState<Order | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -257,6 +370,103 @@ export default function ChatAgent({
     return payload;
   }
 
+  async function beginCheckout() {
+    if (!cart?.items.length || busy || cartBusy || checkoutBusy) {
+      return;
+    }
+    setCheckoutError("");
+    setCheckoutBusy(true);
+    try {
+      const payload = await postOrderingRequest({
+        action: "checkout_preview",
+      });
+      const safePreview = checkoutPreviewValue(payload.preview);
+      if (payload.kind !== "checkout_preview" || !safePreview) {
+        throw new Error("The checkout preview returned invalid details.");
+      }
+      setCheckoutPreview(safePreview);
+      setPendingConfirmationId("");
+      setPreview(null);
+    } catch (error) {
+      setCheckoutError(
+        error instanceof Error
+          ? error.message
+          : "The checkout preview could not be loaded.",
+      );
+    } finally {
+      setCheckoutBusy(false);
+    }
+  }
+
+  async function refreshOrders() {
+    if (!accessToken || ordersBusy) {
+      return;
+    }
+    setOrdersBusy(true);
+    setOrdersError("");
+    try {
+      const payload = await postOrderingRequest({ action: "order_history" });
+      const currentOrders = ordersValue(payload.orders);
+      if (payload.kind !== "order_history" || !currentOrders) {
+        throw new Error("Order history returned invalid details.");
+      }
+      setOrders(currentOrders);
+      setPlacedOrder((current) =>
+        current
+          ? currentOrders.find((order) => order.id === current.id) ?? current
+          : null,
+      );
+    } catch (error) {
+      setOrdersError(
+        error instanceof Error
+          ? error.message
+          : "Your orders could not be refreshed.",
+      );
+    } finally {
+      setOrdersBusy(false);
+    }
+  }
+
+  async function placeCheckoutOrder() {
+    if (!checkoutPreview || busy || cartBusy || checkoutBusy) {
+      return;
+    }
+    setCheckoutBusy(true);
+    setCheckoutError("");
+    try {
+      const payload = await postOrderingRequest({
+        action: "place_order",
+        confirmationId: checkoutPreview.confirmationId,
+      });
+      const order = orderValue(payload.order);
+      if (payload.kind !== "order_placed" || !order) {
+        throw new Error("The placed order returned invalid details.");
+      }
+      setPlacedOrder(order);
+      setOrders((current) => [
+        order,
+        ...current.filter((candidate) => candidate.id !== order.id),
+      ]);
+      setCheckoutPreview(null);
+      setCart(null);
+      setShowOrders(true);
+      void refreshOrders();
+    } catch (error) {
+      setCheckoutError(
+        error instanceof Error
+          ? error.message
+          : "The order could not be placed.",
+      );
+    } finally {
+      setCheckoutBusy(false);
+    }
+  }
+
+  function openOrderHistory() {
+    setShowOrders(true);
+    void refreshOrders();
+  }
+
   function appendOrderingResult(
     userText: string,
     content: string,
@@ -279,7 +489,7 @@ export default function ChatAgent({
 
   async function sendOrderingMessage(text: string) {
     const content = text.trim();
-    if (!content || !accessToken || busy || cartBusy) {
+    if (!content || !accessToken || busy || cartBusy || checkoutBusy) {
       return;
     }
 
@@ -328,6 +538,7 @@ export default function ChatAgent({
         setCart(updatedCart);
         setPendingConfirmationId("");
         setPreview(null);
+        setCheckoutPreview(null);
       } else {
         throw new Error("The chat returned an unknown ordering response.");
       }
@@ -347,7 +558,7 @@ export default function ChatAgent({
   }
 
   async function selectDish(option: DishOption, request: string) {
-    if (!accessToken || busy || cartBusy) {
+    if (!accessToken || busy || cartBusy || checkoutBusy) {
       return;
     }
     setHasStarted(true);
@@ -374,6 +585,7 @@ export default function ChatAgent({
       setCart(updatedCart);
       setPendingConfirmationId("");
       setPreview(null);
+      setCheckoutPreview(null);
     } catch (error) {
       appendOrderingResult(
         `Add ${option.dish_name} from ${option.restaurant_name} to my cart`,
@@ -388,7 +600,7 @@ export default function ChatAgent({
 
   async function sendMessage(text: string) {
     const content = text.trim();
-    if (!content || !accessToken || busy || cartBusy) {
+    if (!content || !accessToken || busy || cartBusy || checkoutBusy) {
       return;
     }
 
@@ -524,13 +736,19 @@ export default function ChatAgent({
               const updatedCart = cartValue(value.cart);
               if (updatedCart !== undefined) {
                 setCart(updatedCart);
+                setCheckoutPreview(null);
               }
             }
             break;
           case "confirmation_stale":
+            setPendingConfirmationId("");
+            setPreview(null);
+            break;
           case "order_placed":
             setPendingConfirmationId("");
             setPreview(null);
+            setShowOrders(true);
+            void refreshOrders();
             break;
           case "error":
             updateAssistant((current) => ({
@@ -605,7 +823,7 @@ export default function ChatAgent({
 
   async function removeCartItem(dishId: string) {
     const previousCart = cart;
-    if (!previousCart || !accessToken || busy || cartBusy) {
+    if (!previousCart || !accessToken || busy || cartBusy || checkoutBusy) {
       return;
     }
 
@@ -622,6 +840,7 @@ export default function ChatAgent({
       items: remainingItems,
       total: remainingItems.reduce((sum, item) => sum + item.line_total, 0),
     });
+    setCheckoutPreview(null);
     setCartBusy(true);
 
     try {
@@ -870,26 +1089,26 @@ export default function ChatAgent({
                 maxLength={1_000}
                 placeholder="Try “Find me a mild vegetarian lunch under ₹300”…"
                 value={message}
-                disabled={busy || cartBusy}
+                disabled={busy || cartBusy || checkoutBusy}
                 onChange={(event) => setMessage(event.target.value)}
               />
               <button
                 className="chat-primary-button"
-                disabled={busy || cartBusy || !message.trim()}
+                disabled={busy || cartBusy || checkoutBusy || !message.trim()}
               >
                 {busy ? "Thinking…" : "Send"}
               </button>
             </form>
             <p className="chat-profile-note">
-              Diet and allergens stay attached to this chat profile. A clear
-              “yes” is required to place a previewed order.
+              Diet and allergens stay attached to this chat profile. Orders
+              are placed only after you choose Place order in a preview.
             </p>
           </section>
 
           <aside
             className="chat-cart-panel"
             aria-labelledby="chat-cart-title"
-            aria-busy={cartBusy}
+            aria-busy={cartBusy || checkoutBusy || ordersBusy}
           >
             <div className="chat-cart-heading">
               <div className="chat-cart-mark" aria-hidden="true">
@@ -900,61 +1119,257 @@ export default function ChatAgent({
                 </svg>
               </div>
               <div>
-                <p>Your basket</p>
+                <p>{showOrders ? "Order history" : "Your basket"}</p>
                 <h3 id="chat-cart-title">
-                  {cart?.restaurant_name ?? "Ready when you are"}
+                  {showOrders
+                    ? "My orders"
+                    : cart?.restaurant_name ?? "Ready when you are"}
                 </h3>
               </div>
+              <button
+                className="chat-cart-view-toggle"
+                type="button"
+                aria-controls="chat-cart-content"
+                onClick={() => {
+                  if (showOrders) {
+                    setShowOrders(false);
+                  } else {
+                    openOrderHistory();
+                  }
+                }}
+              >
+                {showOrders ? "Back to basket" : "My orders"}
+              </button>
             </div>
-            {cartError && (
+            {cartError && !showOrders && (
               <p className="chat-cart-error" role="alert">
                 {cartError}
               </p>
             )}
-            {!cart || cart.items.length === 0 ? (
-              <>
-                <p className="chat-cart-empty">
-                  Ask for a dish or restaurant and I’ll keep your cart up to
-                  date.
-                </p>
-                {cart && (
+            <div id="chat-cart-content">
+              {showOrders ? (
+                <section
+                  className="chat-order-history"
+                  aria-labelledby="chat-order-history-title"
+                >
+                  <div className="chat-order-history-heading">
+                    <h4 id="chat-order-history-title">Current and past orders</h4>
+                    <button
+                      className="chat-order-refresh"
+                      type="button"
+                      disabled={ordersBusy}
+                      onClick={() => void refreshOrders()}
+                    >
+                      {ordersBusy ? "Refreshing…" : "Refresh status"}
+                    </button>
+                  </div>
+                  {placedOrder && (
+                    <p className="chat-order-placed" role="status">
+                      Order #{placedOrder.id} placed. Current status:{" "}
+                      {placedOrder.status.toUpperCase()}.
+                    </p>
+                  )}
+                  {ordersError && (
+                    <p className="chat-cart-error" role="alert">
+                      {ordersError}
+                    </p>
+                  )}
+                  {ordersBusy && (
+                    <p className="chat-order-loading" role="status">
+                      Refreshing your orders…
+                    </p>
+                  )}
+                  {!ordersBusy && orders.length === 0 ? (
+                    <p className="chat-cart-empty">
+                      No orders yet. Orders you place will appear here.
+                    </p>
+                  ) : (
+                    <ol className="chat-order-list">
+                      {orders.map((order) => {
+                        const activeStage = orderStages.findIndex(
+                          (stage) => stage === order.status,
+                        );
+                        return (
+                          <li className="chat-order-card" key={order.id}>
+                            <div className="chat-order-card-heading">
+                              <div>
+                                <h4>Order #{order.id}</h4>
+                                <p>
+                                  {order.restaurant_name} ·{" "}
+                                  {new Date(order.created_at).toLocaleString()}
+                                </p>
+                              </div>
+                              <strong>₹{order.total}</strong>
+                            </div>
+                            <p className="chat-order-current">
+                              Current status: {order.status.toUpperCase()}
+                            </p>
+                            {order.status === "cancelled" ? (
+                              <p className="chat-order-cancelled">
+                                This order was cancelled.
+                              </p>
+                            ) : (
+                              <ol
+                                className="chat-order-progress"
+                                aria-label={`Order ${order.id} progress`}
+                              >
+                                {orderStages.map((stage, index) => (
+                                  <li
+                                    className={
+                                      index < activeStage
+                                        ? "is-complete"
+                                        : index === activeStage
+                                          ? "is-current"
+                                          : ""
+                                    }
+                                    aria-current={
+                                      index === activeStage ? "step" : undefined
+                                    }
+                                    key={stage}
+                                  >
+                                    {stage.toUpperCase()}
+                                  </li>
+                                ))}
+                              </ol>
+                            )}
+                            <ul className="chat-order-items">
+                              {order.items.map((item) => (
+                                <li key={item.dish_id}>
+                                  <span>
+                                    {item.quantity} × {item.name}
+                                  </span>
+                                  <strong>₹{item.line_total}</strong>
+                                </li>
+                              ))}
+                            </ul>
+                          </li>
+                        );
+                      })}
+                    </ol>
+                  )}
+                </section>
+              ) : !cart || cart.items.length === 0 ? (
+                <>
+                  <p className="chat-cart-empty">
+                    Ask for a dish or restaurant and I’ll keep your cart up to
+                    date.
+                  </p>
+                  {cart && (
                   <div className="chat-cart-total" aria-live="polite">
                     <span>Menu total</span>
                     <strong>₹{cart.total}</strong>
                   </div>
-                )}
-              </>
-            ) : (
-              <>
-                <ul className="chat-cart-items">
-                  {cart.items.map((item) => (
-                    <li key={item.dish_id}>
-                      <span>
-                        <strong>{item.quantity} ×</strong> {item.name}
-                      </span>
-                      <span>₹{item.line_total}</span>
+                  )}
+                </>
+              ) : (
+                <>
+                  <ul className="chat-cart-items">
+                    {cart.items.map((item) => (
+                      <li key={item.dish_id}>
+                        <span>
+                          <strong>{item.quantity} ×</strong> {item.name}
+                        </span>
+                        <span>₹{item.line_total}</span>
+                        <button
+                          className="chat-cart-remove"
+                          type="button"
+                          aria-label={`Remove ${item.name} from cart`}
+                          disabled={busy || cartBusy || checkoutBusy}
+                          onClick={() => void removeCartItem(item.dish_id)}
+                        >
+                          {cartBusy ? "Removing…" : "Remove"}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                  <div className="chat-cart-total" aria-live="polite">
+                    <span>Menu total</span>
+                    <strong>₹{cart.total}</strong>
+                  </div>
+                  <p className="chat-cart-footnote">
+                    Fees are not included in the menu total.
+                  </p>
+                  {checkoutError && !checkoutPreview && (
+                    <p className="chat-cart-error" role="alert">
+                      {checkoutError}
+                    </p>
+                  )}
+                  <button
+                    className="chat-cart-checkout"
+                    type="button"
+                    disabled={busy || cartBusy || checkoutBusy}
+                    onClick={() => void beginCheckout()}
+                  >
+                    {checkoutBusy ? "Preparing checkout…" : "Checkout"}
+                  </button>
+                  {checkoutPreview && (
+                    <section
+                      className="chat-checkout-preview"
+                      aria-labelledby="chat-checkout-title"
+                    >
+                      <div className="chat-preview-heading">
+                        <h3 id="chat-checkout-title">Order preview</h3>
+                        <span>Not placed yet</span>
+                      </div>
+                      <p className="chat-checkout-restaurant">
+                        {checkoutPreview.restaurant_name}
+                      </p>
+                      <ul>
+                        {checkoutPreview.items.map((item) => (
+                          <li key={item.dish_id}>
+                            <span>
+                              {item.quantity} × {item.name}
+                            </span>
+                            <strong>₹{item.line_total}</strong>
+                          </li>
+                        ))}
+                      </ul>
+                      <dl className="chat-checkout-details">
+                        <div>
+                          <dt>Deliver to</dt>
+                          <dd>{deliveryAddress}</dd>
+                        </div>
+                        <div>
+                          <dt>Estimated delivery</dt>
+                          <dd>{checkoutPreview.eta_minutes} min</dd>
+                        </div>
+                      </dl>
+                      <p className="chat-checkout-eta-note">
+                        {checkoutPreview.eta_note}
+                      </p>
+                      <p className="chat-preview-total">
+                        <span>Menu total</span>
+                        <strong>₹{checkoutPreview.total}</strong>
+                      </p>
+                      <p className="chat-checkout-fees">
+                        Delivery and service fees are not included in this
+                        total.
+                      </p>
+                      {checkoutError && (
+                        <p className="chat-cart-error" role="alert">
+                          {checkoutError}
+                        </p>
+                      )}
+                      <p className="chat-preview-expiry">
+                        Preview valid until{" "}
+                        {new Date(
+                          checkoutPreview.expiresAt,
+                        ).toLocaleTimeString()}
+                        .
+                      </p>
                       <button
-                        className="chat-cart-remove"
+                        className="chat-confirm-button"
                         type="button"
-                        aria-label={`Remove ${item.name} from cart`}
-                        disabled={busy || cartBusy}
-                        onClick={() => void removeCartItem(item.dish_id)}
+                        disabled={busy || cartBusy || checkoutBusy}
+                        onClick={() => void placeCheckoutOrder()}
                       >
-                        {cartBusy ? "Removing…" : "Remove"}
+                        {checkoutBusy ? "Placing order…" : "Place order"}
                       </button>
-                    </li>
-                  ))}
-                </ul>
-                <div className="chat-cart-total" aria-live="polite">
-                  <span>Menu total</span>
-                  <strong>₹{cart.total}</strong>
-                </div>
-                <p className="chat-cart-footnote">
-                  Fees are not included. Review the order preview before
-                  confirming.
-                </p>
-              </>
-            )}
+                    </section>
+                  )}
+                </>
+              )}
+            </div>
           </aside>
         </div>
     </section>

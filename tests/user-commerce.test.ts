@@ -229,6 +229,39 @@ class MockSupabase {
         error: { code: "42501", message: "user scope mismatch" },
       });
     }
+    if (name === "simulate_user_order_progress") {
+      const transitions = [
+        { afterSeconds: 5, from: "placed", to: "accepted" },
+        { afterSeconds: 15, from: "accepted", to: "preparing" },
+        {
+          afterSeconds: 45,
+          from: "preparing",
+          to: "out_for_delivery",
+        },
+        {
+          afterSeconds: 75,
+          from: "out_for_delivery",
+          to: "delivered",
+        },
+      ];
+      for (const order of this.orders) {
+        if (order.user_id !== userId) {
+          continue;
+        }
+        const elapsedSeconds =
+          (this.now.getTime() - new Date(order.created_at).getTime()) / 1000;
+        for (const transition of transitions) {
+          if (
+            order.status === transition.from &&
+            elapsedSeconds >= transition.afterSeconds
+          ) {
+            order.status = transition.to;
+            order.updated_at = this.now.toISOString();
+          }
+        }
+      }
+      return Promise.resolve({ data: null, error: null });
+    }
     if (name === "issue_order_confirmation") {
       const cartId = String(args.p_cart_id);
       const cart = [...this.carts.values()].find((row) => row.id === cartId);
@@ -314,7 +347,7 @@ class MockSupabase {
         (candidate) =>
           candidate.id === args.p_order_id && candidate.user_id === userId,
       );
-      if (!order || !["placed", "confirmed"].includes(order.status)) {
+      if (!order || !["placed", "accepted"].includes(order.status)) {
         return Promise.resolve({
           data: null,
           error: { code: "P0001", message: "invalid transition" },
@@ -555,6 +588,39 @@ test("confirmation expires and cannot be reused after placing an order", async (
     operations.placeOrder(freshPreview.confirmationId),
     CommerceValidationError,
   );
+});
+
+test("simulates orders through every required delivery state", async () => {
+  const database = new MockSupabase();
+  database.profiles.set("user-a", { diet: "veg", allergens: [], city: "Pune" });
+  const dish = getDishes().find(
+    (item) =>
+      item.veg_type === "veg" &&
+      item.allergens.length === 0 &&
+      getRestaurants().some(
+        (restaurant) =>
+          restaurant.id === item.restaurant_id && restaurant.is_open,
+      ),
+  );
+  assert.ok(dish);
+  const operations = await makeOperations(database, "user-a");
+  await operations.addToCart(dish.id);
+  const preview = await operations.previewOrder();
+  const order = await operations.placeOrder(preview.confirmationId);
+
+  for (const [elapsedSeconds, expectedStatus] of [
+    [0, "placed"],
+    [5, "accepted"],
+    [15, "preparing"],
+    [45, "out_for_delivery"],
+    [75, "delivered"],
+  ] as const) {
+    database.now = new Date(
+      new Date(order.created_at).getTime() + elapsedSeconds * 1000,
+    );
+    const trackedOrder = (await operations.listOrders())[0];
+    assert.equal(trackedOrder?.status, expectedStatus);
+  }
 });
 
 test("cancels only orders in cancellable states", async () => {
