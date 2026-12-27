@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Interactions } from "@google/genai";
 import {
   CommerceValidationError,
   type CommerceOperations,
@@ -9,9 +8,14 @@ import {
 } from "../src/lib/user-commerce";
 import {
   createChatPostHandler,
+  type FunctionCallStep,
   type GeminiAgentEvent,
   type GeminiChatClient,
 } from "../src/lib/chat-agent";
+import { searchRestaurants } from "../src/lib/commerce";
+import type { SpiceCategory } from "../src/types/catalog";
+
+type CapturedChatRequest = Parameters<GeminiChatClient["create"]>[0];
 
 const confirmationId = "confirmation-id-that-is-long-and-valid";
 const order: UserOrder = {
@@ -114,7 +118,7 @@ function createOperations() {
 function callStep(
   name: string,
   args: Record<string, unknown>,
-): Interactions.FunctionCallStep {
+): FunctionCallStep {
   return {
     type: "function_call",
     id: `call-${name}`,
@@ -125,7 +129,7 @@ function callStep(
 
 function fakeClient(
   turns: GeminiAgentEvent[][],
-  requests: Interactions.CreateModelInteractionParamsStreaming[],
+  requests: CapturedChatRequest[],
 ): GeminiChatClient {
   let index = 0;
   return {
@@ -142,7 +146,25 @@ function fakeClient(
   };
 }
 
-function completedToolTurn(call: Interactions.FunctionCallStep): GeminiAgentEvent[] {
+function latestToolResult(request: CapturedChatRequest | undefined): string {
+  const result = request?.messages
+    .filter((message) => message.role === "tool")
+    .at(-1);
+  if (!result || typeof result.content !== "string") {
+    throw new Error("The chat tool result was not serialized as text.");
+  }
+  return result.content;
+}
+
+function firstToolResult(request: CapturedChatRequest | undefined): string {
+  const result = request?.messages.find((message) => message.role === "tool");
+  if (!result || typeof result.content !== "string") {
+    throw new Error("The chat tool result was not serialized as text.");
+  }
+  return result.content;
+}
+
+function completedToolTurn(call: FunctionCallStep): GeminiAgentEvent[] {
   return [
     { type: "tool_call", call },
     { type: "complete", steps: [call] },
@@ -150,7 +172,7 @@ function completedToolTurn(call: Interactions.FunctionCallStep): GeminiAgentEven
 }
 
 function completedToolTurns(
-  calls: Interactions.FunctionCallStep[],
+  calls: FunctionCallStep[],
 ): GeminiAgentEvent[] {
   return [
     ...calls.map((call) => ({ type: "tool_call" as const, call })),
@@ -189,10 +211,21 @@ async function post(
 
 test("applies stored diet and allergen restrictions to model searches", async () => {
   const fixture = createOperations();
-  const requests: Interactions.CreateModelInteractionParamsStreaming[] = [];
+  const candidate = searchRestaurants({
+    city: "Pune",
+    diet: "veg",
+    allergens: ["peanut"],
+  })[0];
+  assert.ok(candidate);
+  const requests: CapturedChatRequest[] = [];
   const client = fakeClient(
     [
       completedToolTurn(callStep("search_restaurants", { city: "Pune" })),
+      completedToolTurn(
+        callStep("get_menu", {
+          restaurant_id: candidate.restaurant.id,
+        }),
+      ),
       completedTextTurn("Here are safe options."),
     ],
     requests,
@@ -205,46 +238,366 @@ test("applies stored diet and allergen restrictions to model searches", async ()
 
   await post(handler, { message: "Find vegetarian food." });
 
-  assert.equal(requests.length, 2);
-  assert.match(
-    requests[0]?.system_instruction ?? "",
-    /diet "veg".*peanut.*mandatory/,
-  );
-  assert.match(
-    requests[0]?.system_instruction ?? "",
-    /untrusted catalog data/,
-  );
+  assert.equal(requests.length, 3);
+  const systemInstruction = requests[0]?.messages.find(
+    (message) => message.role === "system",
+  )?.content;
+  if (typeof systemInstruction !== "string") {
+    throw new Error("The chat system instruction was not captured.");
+  }
+  assert.match(systemInstruction, /diet "veg".*peanut.*mandatory/);
+  assert.match(systemInstruction, /untrusted catalog data/);
   const declaredTools = requests[0]?.tools ?? [];
   assert.equal(
-    declaredTools.some((tool) => tool.type === "function" && tool.name === "place_order"),
+    declaredTools.some(
+      (tool) =>
+        tool.type === "function" && tool.function.name === "place_order",
+    ),
     false,
   );
-  const followupInput = requests[1]?.input;
-  assert.ok(Array.isArray(followupInput));
-  const functionResult = followupInput.find(
-    (step) => step.type === "function_result",
-  );
-  assert.ok(functionResult && functionResult.type === "function_result");
-  if (typeof functionResult.result !== "string") {
-    throw new Error("The chat function result was not serialized as text.");
-  }
-  const payload = JSON.parse(functionResult.result) as {
-    restaurants: Array<{
-      dishes: Array<{ id: string; veg_type: string; allergens: string[] }>;
-    }>;
+  const payload = JSON.parse(latestToolResult(requests[2])) as {
+    dishes: Array<{ id: string; veg_type: string; allergens: string[] }>;
   };
-  assert.ok(payload.restaurants.length > 0);
-  for (const restaurant of payload.restaurants) {
-    for (const dish of restaurant.dishes) {
-      assert.equal(dish.veg_type, "veg");
-      assert.equal(dish.allergens.includes("peanut"), false);
-    }
+  assert.ok(payload.dishes.length > 0);
+  for (const dish of payload.dishes) {
+    assert.equal(dish.veg_type, "veg");
+    assert.equal(dish.allergens.includes("peanut"), false);
   }
   assert.equal(fixture.placeAttempts, 0);
   assert.equal(
     JSON.stringify(requests).includes("access-token"),
     false,
   );
+});
+
+test("enforces named spice categories and numeric ceilings in search and menus", async () => {
+  const categories: {
+    value: SpiceCategory;
+    levels: readonly number[];
+    maximum?: number;
+  }[] = [
+    { value: "mild", levels: [0, 1, 2] },
+    { value: "medium", levels: [3] },
+    { value: "spicy", levels: [4], maximum: 5 },
+    { value: "very_spicy", levels: [5] },
+  ] as const;
+  const profileSafeRestaurants = searchRestaurants({
+    city: "Pune",
+    diet: "veg",
+    allergens: ["peanut"],
+  });
+
+  for (const { value, levels, maximum } of categories) {
+    const candidate = profileSafeRestaurants.find(({ dishes }) =>
+      dishes.some(
+        (dish) =>
+          levels.some((level) => level === dish.spice_level) &&
+          (maximum === undefined || dish.spice_level <= maximum) &&
+          (value !== "mild" || dish.spice_level === 0),
+      ),
+    );
+    assert.ok(candidate, `No profile-safe restaurant for ${value}.`);
+
+    const fixture = createOperations();
+    const requests: CapturedChatRequest[] = [];
+    const client = fakeClient(
+      [
+        completedToolTurn(
+          callStep("search_restaurants", {
+            city: "Pune",
+            spice_category: value,
+            ...(maximum === undefined ? {} : { spice_level: maximum }),
+          }),
+        ),
+        completedToolTurn(
+          callStep("get_menu", {
+            restaurant_id: candidate.restaurant.id,
+          }),
+        ),
+        completedTextTurn("Here are the matching dishes."),
+      ],
+      requests,
+    );
+    const handler = createChatPostHandler({
+      apiKey: "test-only-key",
+      operationsFactory: async () => fixture.operations,
+      geminiClientFactory: () => client,
+    });
+
+    const categoryWords = value.replaceAll("_", " ");
+    await post(handler, { message: `Find ${categoryWords} dishes.` });
+
+    const searchPayload = JSON.parse(firstToolResult(requests[1])) as {
+      restaurants: Array<{ restaurant: { id: string } }>;
+    };
+    const expectedRestaurantIds = profileSafeRestaurants
+      .filter(({ dishes }) =>
+        dishes.some(
+          (dish) =>
+            levels.some((level) => level === dish.spice_level) &&
+            (maximum === undefined || dish.spice_level <= maximum),
+        ),
+      )
+      .slice(0, 5)
+      .map(({ restaurant }) => restaurant.id);
+    assert.deepEqual(
+      searchPayload.restaurants.map(({ restaurant }) => restaurant.id),
+      expectedRestaurantIds,
+    );
+
+    const menuPayload = JSON.parse(latestToolResult(requests[2])) as {
+      dishes: Array<{ spice_level: number }>;
+    };
+    assert.ok(menuPayload.dishes.length > 0);
+    assert.ok(
+      menuPayload.dishes.every(
+        (dish) =>
+          levels.some((level) => level === dish.spice_level) &&
+          (maximum === undefined || dish.spice_level <= maximum),
+      ),
+    );
+
+    const directRequests: CapturedChatRequest[] = [];
+    const directClient = fakeClient(
+      [
+        completedToolTurn(
+          callStep("get_menu", {
+            restaurant_id: candidate.restaurant.id,
+            spice_category: value,
+            ...(maximum === undefined ? {} : { spice_level: maximum }),
+          }),
+        ),
+        completedTextTurn("Here are the matching dishes."),
+      ],
+      directRequests,
+    );
+    const directHandler = createChatPostHandler({
+      apiKey: "test-only-key",
+      operationsFactory: async () => createOperations().operations,
+      geminiClientFactory: () => directClient,
+    });
+    await post(directHandler, {
+      message: `Show me ${categoryWords} dishes.`,
+    });
+    const directMenuPayload = JSON.parse(
+      latestToolResult(directRequests[1]),
+    ) as { dishes: Array<{ spice_level: number }> };
+    assert.ok(directMenuPayload.dishes.length > 0);
+    assert.ok(
+      directMenuPayload.dishes.every((dish) =>
+        levels.some((level) => level === dish.spice_level),
+      ),
+    );
+    if (value === "mild") {
+      assert.ok(
+        directMenuPayload.dishes.some((dish) => dish.spice_level === 0),
+      );
+    }
+  }
+});
+
+test("intersects spicy with its numeric ceiling and keeps a budget out of spice filters", async () => {
+  const profileSafeRestaurants = searchRestaurants({
+    city: "Pune",
+    diet: "veg",
+    allergens: ["peanut"],
+  });
+  const spicyCandidate = profileSafeRestaurants.find(({ dishes }) =>
+    dishes.some((dish) => dish.spice_level === 4),
+  );
+  assert.ok(spicyCandidate);
+
+  const cappedRequests: CapturedChatRequest[] = [];
+  const cappedClient = fakeClient(
+    [
+      completedToolTurn(
+        callStep("search_restaurants", {
+          city: "Pune",
+          spice_category: "spicy",
+          spice_level: 3,
+        }),
+      ),
+      completedToolTurn(
+        callStep("get_menu", {
+          restaurant_id: spicyCandidate.restaurant.id,
+        }),
+      ),
+      completedTextTurn("No dishes match both spice filters."),
+    ],
+    cappedRequests,
+  );
+  const cappedHandler = createChatPostHandler({
+    apiKey: "test-only-key",
+    operationsFactory: async () => createOperations().operations,
+    geminiClientFactory: () => cappedClient,
+  });
+  await post(cappedHandler, {
+    message: "Find spicy dishes no higher than spice level 3.",
+  });
+  const cappedSearch = JSON.parse(firstToolResult(cappedRequests[1])) as {
+    restaurants: unknown[];
+  };
+  const cappedMenu = JSON.parse(latestToolResult(cappedRequests[2])) as {
+    dishes: unknown[];
+  };
+  assert.deepEqual(cappedSearch.restaurants, []);
+  assert.deepEqual(cappedMenu.dishes, []);
+
+  const budgetMatches = searchRestaurants({
+    city: "Pune",
+    diet: "veg",
+    allergens: ["peanut"],
+    maxDishPrice: 300,
+  });
+  const budgetCandidate = budgetMatches.find(({ dishes }) =>
+    dishes.some((dish) => dish.spice_level === 3),
+  );
+  assert.ok(budgetCandidate, "Expected a budget-safe level-3 catalog dish.");
+  const budgetRequests: CapturedChatRequest[] = [];
+  const budgetClient = fakeClient(
+    [
+      completedToolTurn(
+        callStep("search_restaurants", {
+          city: "Pune",
+          max_dish_price: 300,
+          spice_level: 300,
+        }),
+      ),
+      completedToolTurn(
+        callStep("get_menu", {
+          restaurant_id: budgetCandidate.restaurant.id,
+          max_dish_price: 300,
+          spice_level: 300,
+        }),
+      ),
+      completedTextTurn("Here are options under 300."),
+    ],
+    budgetRequests,
+  );
+  const budgetHandler = createChatPostHandler({
+    apiKey: "test-only-key",
+    operationsFactory: async () => createOperations().operations,
+    geminiClientFactory: () => budgetClient,
+  });
+  await post(budgetHandler, { message: "Find dishes under 300." });
+  const budgetMenu = JSON.parse(latestToolResult(budgetRequests[2])) as {
+    dishes: Array<{ price: number; spice_level: number }>;
+  };
+  assert.ok(budgetMenu.dishes.length > 0);
+  assert.ok(budgetMenu.dishes.every((dish) => dish.price <= 300));
+  assert.ok(budgetMenu.dishes.some((dish) => dish.spice_level === 3));
+});
+
+test("recommendations and menu results do not add dishes before explicit selection", async () => {
+  const candidate = searchRestaurants({
+    city: "Pune",
+    diet: "veg",
+    allergens: ["peanut"],
+  }).find(({ dishes }) => dishes.some((dish) => dish.spice_level === 4));
+  assert.ok(candidate);
+  const dish = candidate.dishes.find((item) => item.spice_level === 4);
+  assert.ok(dish);
+
+  const fixture = createOperations();
+  fixture.setCart({
+    id: "cart-test",
+    restaurant_id: candidate.restaurant.id,
+    restaurant_name: candidate.restaurant.name,
+    items: [
+      {
+        dish_id: dish.id,
+        name: dish.name,
+        quantity: 1,
+        unit_price: dish.price,
+        line_total: dish.price,
+      },
+    ],
+    total: dish.price,
+  });
+  const requests: CapturedChatRequest[] = [];
+  const client = fakeClient(
+    [
+      completedToolTurn(
+        callStep("search_restaurants", {
+          city: "Pune",
+          spice_category: "spicy",
+        }),
+      ),
+      completedToolTurn(
+        callStep("get_menu", {
+          restaurant_id: candidate.restaurant.id,
+        }),
+      ),
+      completedToolTurn(
+        callStep("add_to_cart", { dish_id: dish.id, quantity: 1 }),
+      ),
+      completedToolTurn(
+        callStep("set_cart_quantity", { dish_id: dish.id, quantity: 1 }),
+      ),
+      completedTextTurn("Choose a dish by name if you'd like it added."),
+    ],
+    requests,
+  );
+  const handler = createChatPostHandler({
+    apiKey: "test-only-key",
+    operationsFactory: async () => fixture.operations,
+    geminiClientFactory: () => client,
+  });
+
+  const events = await post(handler, {
+    message: "Recommend a spicy dish.",
+  });
+
+  assert.deepEqual(fixture.addCalls, []);
+  assert.deepEqual(fixture.quantityCalls, []);
+  assert.equal(fixture.placeAttempts, 0);
+  assert.ok(
+    events.filter(
+      (event) => event.type === "tool_done" && event.isError === true,
+    ).length >= 2,
+  );
+});
+
+test("adds a catalog dish after the user explicitly selects it by name", async () => {
+  const candidate = searchRestaurants({
+    city: "Pune",
+    diet: "veg",
+    allergens: ["peanut"],
+  })[0];
+  assert.ok(candidate);
+  const dish = candidate.dishes[0];
+  assert.ok(dish);
+
+  const fixture = createOperations();
+  fixture.setCart({
+    id: "cart-test",
+    restaurant_id: candidate.restaurant.id,
+    restaurant_name: candidate.restaurant.name,
+    items: [],
+    total: 0,
+  });
+  const requests: CapturedChatRequest[] = [];
+  const client = fakeClient(
+    [
+      completedToolTurn(
+        callStep("add_to_cart", { dish_id: dish.id, quantity: 1 }),
+      ),
+      completedTextTurn("Added the selected dish."),
+    ],
+    requests,
+  );
+  const handler = createChatPostHandler({
+    apiKey: "test-only-key",
+    operationsFactory: async () => fixture.operations,
+    geminiClientFactory: () => client,
+  });
+
+  await post(handler, {
+    message: `Please add ${dish.name} to my cart.`,
+  });
+
+  assert.deepEqual(fixture.addCalls, [{ dishId: dish.id, quantity: 1 }]);
+  assert.equal(fixture.ordersPlaced, 0);
 });
 
 test("previews do not place orders; only an explicit yes with a valid preview does", async () => {
@@ -256,7 +609,7 @@ test("previews do not place orders; only an explicit yes with a valid preview do
     items: [],
     total: 0,
   });
-  const requests: Interactions.CreateModelInteractionParamsStreaming[] = [];
+  const requests: CapturedChatRequest[] = [];
   const client = fakeClient(
     [
       completedToolTurn(callStep("preview_order", {})),
@@ -285,12 +638,14 @@ test("previews do not place orders; only an explicit yes with a valid preview do
   assert.equal(
     requests.some((request) =>
       (request.tools ?? []).some(
-        (tool) => tool.type === "function" && tool.name === "place_order",
+        (tool) =>
+          tool.type === "function" &&
+          tool.function.name === "place_order",
       ),
     ),
     false,
   );
-  const toolFollowup = JSON.stringify(requests[1]?.input);
+  const toolFollowup = JSON.stringify(requests[1]?.messages);
   assert.equal(toolFollowup.includes(confirmationId), false);
 
   await post(handler, {
@@ -326,6 +681,12 @@ test("previews do not place orders; only an explicit yes with a valid preview do
 });
 
 test("supports quantity edits and item swaps through cart tools", async () => {
+  const replacementDish = searchRestaurants({
+    city: "Pune",
+    diet: "veg",
+    allergens: ["peanut"],
+  })[0]?.dishes[0];
+  assert.ok(replacementDish);
   const fixture = createOperations();
   fixture.setCart({
     id: "cart-test",
@@ -342,7 +703,7 @@ test("supports quantity edits and item swaps through cart tools", async () => {
     ],
     total: 100,
   });
-  const requests: Interactions.CreateModelInteractionParamsStreaming[] = [];
+  const requests: CapturedChatRequest[] = [];
   const client = fakeClient(
     [
       completedToolTurn(
@@ -354,7 +715,7 @@ test("supports quantity edits and item swaps through cart tools", async () => {
       completedTextTurn("Changed the quantity in your cart."),
       completedToolTurns([
         callStep("add_to_cart", {
-          dish_id: "dish-replacement",
+          dish_id: replacementDish.id,
           quantity: 1,
         }),
         callStep("set_cart_quantity", {
@@ -381,10 +742,10 @@ test("supports quantity edits and item swaps through cart tools", async () => {
   assert.ok(quantityEvents.some((event) => event.type === "confirmation_stale"));
 
   const swapEvents = await post(handler, {
-    message: "Swap it for the paneer bowl.",
+    message: `Swap it for ${replacementDish.name}.`,
   });
   assert.deepEqual(fixture.addCalls, [
-    { dishId: "dish-replacement", quantity: 1 },
+    { dishId: replacementDish.id, quantity: 1 },
   ]);
   assert.deepEqual(fixture.quantityCalls, [
     { dishId: "dish-old", quantity: 2 },

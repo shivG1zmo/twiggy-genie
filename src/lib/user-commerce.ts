@@ -150,12 +150,13 @@ interface ProfileRow {
   diet: DietPreference;
   allergens: Allergen[];
   city: RestaurantCity;
+  budget?: number;
 }
 
 export type ProfilePreferences = Pick<
   ProfileRow,
   "diet" | "allergens" | "city"
->;
+> & Pick<ProfileRow, "budget">;
 
 export interface CommerceOperationOptions {
   adminClientFactory?: AdminClientFactory;
@@ -220,12 +221,21 @@ function readProfile(value: unknown): ProfileRow {
   if (allergens.some((allergen) => allergen === undefined)) {
     throw new CommerceOperationError("Supabase returned an invalid profile.");
   }
+  if (
+    value.budget !== undefined &&
+    (typeof value.budget !== "number" ||
+      !Number.isFinite(value.budget) ||
+      value.budget < 0)
+  ) {
+    throw new CommerceOperationError("Supabase returned an invalid profile.");
+  }
   return {
     diet,
     allergens: allergens.filter(
       (allergen): allergen is Allergen => allergen !== undefined,
     ),
     city,
+    ...(typeof value.budget === "number" ? { budget: value.budget } : {}),
   };
 }
 
@@ -389,7 +399,7 @@ export async function createUserCommerceOperations(
   async function getProfile(): Promise<ProfileRow> {
     const result = await client
       .from("profiles")
-      .select("diet, allergens, city")
+      .select("diet, allergens, city, budget")
       .eq("id", userId)
       .single();
     throwDatabaseError(result);

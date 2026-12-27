@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { getDishes, getRestaurants } from "../src/lib/catalog";
+import { createCartDeleteHandler } from "../src/lib/cart-api";
 import {
   createUserCommerceOperations,
   CommerceValidationError,
@@ -45,7 +46,7 @@ interface MockOrder {
 class MockSupabase {
   readonly profiles = new Map<
     string,
-    { diet: string; allergens: string[]; city: string }
+    { diet: string; allergens: string[]; city: string; budget?: number }
   >();
   readonly carts = new Map<
     string,
@@ -342,7 +343,12 @@ async function makeOperations(
 
 test("cart reads and order tracking are isolated to the verified user", async () => {
   const database = new MockSupabase();
-  database.profiles.set("user-a", { diet: "veg", allergens: [], city: "Pune" });
+  database.profiles.set("user-a", {
+    diet: "veg",
+    allergens: [],
+    city: "Pune",
+    budget: 240,
+  });
   database.profiles.set("user-b", { diet: "veg", allergens: [], city: "Delhi" });
   const dish = getDishes().find(
     (item) => item.veg_type === "veg" && item.allergens.length === 0,
@@ -354,6 +360,7 @@ test("cart reads and order tracking are isolated to the verified user", async ()
     diet: "veg",
     allergens: [],
     city: "Pune",
+    budget: 240,
   });
   const addedCart = await userA.addToCart(dish.id, 2);
   assert.equal(addedCart.items[0]?.quantity, 2);
@@ -369,6 +376,52 @@ test("cart reads and order tracking are isolated to the verified user", async ()
     "user-b",
     "user-b",
   ]);
+});
+
+test("cart removal updates the total for the authenticated user's cart only", async () => {
+  const database = new MockSupabase();
+  database.profiles.set("user-a", { diet: "veg", allergens: [], city: "Pune" });
+  database.profiles.set("user-b", { diet: "veg", allergens: [], city: "Delhi" });
+  const dish = getDishes().find(
+    (item) =>
+      item.veg_type === "veg" &&
+      item.allergens.length === 0 &&
+      getRestaurants().some(
+        (restaurant) =>
+          restaurant.id === item.restaurant_id && restaurant.is_open,
+      ),
+  );
+  assert.ok(dish);
+
+  const userA = await makeOperations(database, "user-a");
+  const addedCart = await userA.addToCart(dish.id, 2);
+  assert.equal(addedCart.total, dish.price * 2);
+
+  const handler = createCartDeleteHandler((token) =>
+    createUserCommerceOperations(token, {
+      clientFactory: () => database.getClient("user-a"),
+      adminClientFactory: () => database.getClient("user-a"),
+    }),
+  );
+  const response = await handler(
+    new Request("http://localhost/api/cart", {
+      method: "DELETE",
+      headers: {
+        authorization: "Bearer token-user-a",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ dish_id: dish.id }),
+    }),
+  );
+
+  assert.equal(response.status, 200);
+  const result = (await response.json()) as {
+    cart: { items: unknown[]; total: number } | null;
+  };
+  assert.deepEqual(result.cart?.items, []);
+  assert.equal(result.cart?.total, 0);
+  assert.equal(await (await makeOperations(database, "user-b")).getCart(), null);
+  assert.equal(database.orders.length, 0);
 });
 
 test("rejects invalid bearer tokens before any cart access", async () => {

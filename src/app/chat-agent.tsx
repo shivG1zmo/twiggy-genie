@@ -1,15 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
-import {
-  ALLERGENS,
-  DIET_PREFERENCES,
-  RESTAURANT_CITIES,
-  type Allergen,
-  type DietPreference,
-  type RestaurantCity,
-} from "@/types/catalog";
-import type { EvaluationProfile } from "@/lib/evaluation-profile";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 
 type CartItem = {
   dish_id: string;
@@ -32,6 +23,18 @@ type Preview = {
   expiresAt: string;
 };
 
+type DishOption = {
+  dish_id: string;
+  restaurant_id: string;
+  restaurant_name: string;
+  dish_name: string;
+  price: number;
+  dish_rating: number;
+  restaurant_rating: number;
+  spice_level: number;
+  spice_label: string;
+};
+
 type TraceEntry = {
   id: string;
   name: string;
@@ -44,23 +47,8 @@ type ChatMessage = {
   role: "user" | "assistant";
   content: string;
   trace: TraceEntry[];
-};
-
-const dietLabels: Record<DietPreference, string> = {
-  veg: "Vegetarian",
-  eggetarian: "Eggetarian",
-  jain: "Jain",
-  nonveg: "Non-vegetarian",
-};
-
-const allergenLabels: Record<Allergen, string> = {
-  dairy: "Dairy",
-  egg: "Egg",
-  gluten: "Gluten",
-  peanut: "Peanut",
-  shellfish: "Shellfish",
-  soy: "Soy",
-  tree_nut: "Tree nuts",
+  options?: DishOption[];
+  optionRequest?: string;
 };
 
 function localId(): string {
@@ -119,93 +107,288 @@ function previewValue(value: unknown): Preview | undefined {
   return { restaurant_id, items, total, expiresAt };
 }
 
-function isDietPreference(value: string): value is DietPreference {
-  return DIET_PREFERENCES.some((candidate) => candidate === value);
+function dishOptionValue(value: unknown): DishOption | undefined {
+  if (
+    !eventValue(value) ||
+    typeof value.dish_id !== "string" ||
+    typeof value.restaurant_id !== "string" ||
+    typeof value.restaurant_name !== "string" ||
+    typeof value.dish_name !== "string" ||
+    typeof value.price !== "number" ||
+    typeof value.dish_rating !== "number" ||
+    typeof value.restaurant_rating !== "number" ||
+    typeof value.spice_level !== "number" ||
+    typeof value.spice_label !== "string"
+  ) {
+    return undefined;
+  }
+  return {
+    dish_id: value.dish_id,
+    restaurant_id: value.restaurant_id,
+    restaurant_name: value.restaurant_name,
+    dish_name: value.dish_name,
+    price: value.price,
+    dish_rating: value.dish_rating,
+    restaurant_rating: value.restaurant_rating,
+    spice_level: value.spice_level,
+    spice_label: value.spice_label,
+  };
 }
 
-function isRestaurantCity(value: string): value is RestaurantCity {
-  return RESTAURANT_CITIES.some((candidate) => candidate === value);
-}
-
-function isAllergen(value: string): value is Allergen {
-  return ALLERGENS.some((candidate) => candidate === value);
-}
-
-export default function ChatAgent() {
-  const [city, setCity] = useState<RestaurantCity | "">("");
-  const [diet, setDiet] = useState<DietPreference | "">("");
-  const [allergens, setAllergens] = useState<Allergen[]>([]);
-  const [profileBusy, setProfileBusy] = useState(false);
-  const [profileError, setProfileError] = useState("");
-  const [accessToken, setAccessToken] = useState("");
+export default function ChatAgent({
+  accessToken,
+}: {
+  accessToken: string;
+}) {
   const [message, setMessage] = useState("");
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [messages, setMessages] = useState<ChatMessage[]>([
+    {
+      id: localId(),
+      role: "assistant",
+      content: "What are you craving today?",
+      trace: [],
+    },
+  ]);
+  const [suggestions, setSuggestions] = useState<DishOption[]>([]);
+  const [suggestionMessage, setSuggestionMessage] = useState("");
+  const [suggestionsLoading, setSuggestionsLoading] = useState(true);
+  const [suggestionError, setSuggestionError] = useState("");
+  const [hasStarted, setHasStarted] = useState(false);
+  const messageInput = useRef<HTMLTextAreaElement>(null);
   const [cart, setCart] = useState<Cart>(null);
+  const [cartBusy, setCartBusy] = useState(false);
+  const [cartError, setCartError] = useState("");
   const [preview, setPreview] = useState<Preview | null>(null);
   const [pendingConfirmationId, setPendingConfirmationId] = useState("");
   const [busy, setBusy] = useState(false);
 
-  function toggleAllergen(allergen: Allergen) {
-    setAllergens((current) =>
-      current.includes(allergen)
-        ? current.filter((item) => item !== allergen)
-        : [...current, allergen],
-    );
+  useEffect(() => {
+    let active = true;
+    async function loadSuggestions() {
+      setSuggestionsLoading(true);
+      setSuggestionError("");
+      try {
+        const response = await fetch("/api/chat/ordering", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${accessToken}`,
+          },
+          body: JSON.stringify({ action: "suggestions" }),
+        });
+        const result: unknown = await response.json().catch(() => null);
+        const payload = eventValue(result) ? result : null;
+        if (!response.ok) {
+          throw new Error(
+            typeof payload?.error === "string"
+              ? payload.error
+              : "Suggestions could not be loaded.",
+          );
+        }
+        const parsedSuggestions = Array.isArray(payload?.suggestions)
+          ? payload.suggestions.map(dishOptionValue)
+          : undefined;
+        if (
+          typeof payload?.message !== "string" ||
+          !parsedSuggestions ||
+          parsedSuggestions.some((option) => option === undefined)
+        ) {
+          throw new Error("The chat returned invalid suggestions.");
+        }
+        const initialCart = cartValue(payload.cart);
+        if (initialCart === undefined) {
+          throw new Error("The cart could not be loaded.");
+        }
+        if (active) {
+          setSuggestions(
+            parsedSuggestions.filter(
+              (option): option is DishOption => option !== undefined,
+            ),
+          );
+          setSuggestionMessage(payload.message);
+          setCart(initialCart);
+        }
+      } catch (error) {
+        if (active) {
+          setSuggestionError(
+            error instanceof Error
+              ? error.message
+              : "Suggestions could not be loaded.",
+          );
+        }
+      } finally {
+        if (active) {
+          setSuggestionsLoading(false);
+        }
+      }
+    }
+
+    if (accessToken) {
+      void loadSuggestions();
+    }
+    return () => {
+      active = false;
+    };
+  }, [accessToken]);
+
+  async function postOrderingRequest(
+    body: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const response = await fetch("/api/chat/ordering", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify(body),
+    });
+    const result: unknown = await response.json().catch(() => null);
+    const payload = eventValue(result) ? result : null;
+    if (!response.ok) {
+      throw new Error(
+        typeof payload?.error === "string"
+          ? payload.error
+          : "The chat order could not be completed.",
+      );
+    }
+    if (!payload) {
+      throw new Error("The chat order returned an invalid response.");
+    }
+    return payload;
   }
 
-  async function startChat(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!city || !diet || profileBusy) {
+  function appendOrderingResult(
+    userText: string,
+    content: string,
+    options?: DishOption[],
+    optionRequest?: string,
+  ) {
+    setMessages((current) => [
+      ...current,
+      { id: localId(), role: "user", content: userText, trace: [] },
+      {
+        id: localId(),
+        role: "assistant",
+        content,
+        trace: [],
+        ...(options ? { options } : {}),
+        ...(optionRequest ? { optionRequest } : {}),
+      },
+    ]);
+  }
+
+  async function sendOrderingMessage(text: string) {
+    const content = text.trim();
+    if (!content || !accessToken || busy || cartBusy) {
       return;
     }
 
-    setProfileBusy(true);
-    setProfileError("");
+    setHasStarted(true);
+    setMessage("");
+    setBusy(true);
+    let shouldUseGeneralChat = false;
     try {
-      const profile: EvaluationProfile = {
-        city,
-        diet,
-        allergens,
-        budget: 500,
-      };
-      const response = await fetch("/api/eval/token", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(profile),
+      const payload = await postOrderingRequest({
+        action: "message",
+        message: content,
       });
-      const result: unknown = await response.json();
-      const payload = eventValue(result) ? result : null;
-      if (!response.ok || typeof payload?.token !== "string") {
-        throw new Error(
-          typeof payload?.error === "string"
-            ? payload.error
-            : "The chat profile could not be created.",
+      if (payload.handled !== true) {
+        shouldUseGeneralChat = true;
+      } else if (payload.kind === "options") {
+        const rawOptions = Array.isArray(payload.options)
+          ? payload.options.map(dishOptionValue)
+          : undefined;
+        if (
+          typeof payload.message !== "string" ||
+          !rawOptions ||
+          rawOptions.some((option) => option === undefined)
+        ) {
+          throw new Error("The chat returned invalid dish options.");
+        }
+        appendOrderingResult(
+          content,
+          payload.message,
+          rawOptions.filter(
+            (option): option is DishOption => option !== undefined,
+          ),
+          content,
         );
+      } else if (payload.kind === "added") {
+        const option = dishOptionValue(payload.option);
+        const updatedCart = cartValue(payload.cart);
+        if (
+          typeof payload.message !== "string" ||
+          !option ||
+          updatedCart === undefined ||
+          updatedCart === null
+        ) {
+          throw new Error("The cart update returned an invalid response.");
+        }
+        appendOrderingResult(content, payload.message);
+        setCart(updatedCart);
+        setPendingConfirmationId("");
+        setPreview(null);
+      } else {
+        throw new Error("The chat returned an unknown ordering response.");
       }
-      setAccessToken(payload.token);
-      setMessages([
-        {
-          id: localId(),
-          role: "assistant",
-          content:
-            "Hi, I’m Twiggy. Tell me what sounds good, and I’ll find options that fit your profile.",
-          trace: [],
-        },
-      ]);
     } catch (error) {
-      setProfileError(
+      appendOrderingResult(
+        content,
         error instanceof Error
           ? error.message
-          : "The chat profile could not be created.",
+          : "The chat order could not be completed.",
       );
     } finally {
-      setProfileBusy(false);
+      setBusy(false);
+    }
+    if (shouldUseGeneralChat) {
+      void sendMessage(content);
+    }
+  }
+
+  async function selectDish(option: DishOption, request: string) {
+    if (!accessToken || busy || cartBusy) {
+      return;
+    }
+    setHasStarted(true);
+    setBusy(true);
+    try {
+      const payload = await postOrderingRequest({
+        action: "select",
+        dish_id: option.dish_id,
+        message: request,
+      });
+      const updatedCart = cartValue(payload.cart);
+      if (
+        payload.kind !== "added" ||
+        typeof payload.message !== "string" ||
+        updatedCart === undefined ||
+        updatedCart === null
+      ) {
+        throw new Error("The cart update returned an invalid response.");
+      }
+      appendOrderingResult(
+        `Add ${option.dish_name} from ${option.restaurant_name} to my cart`,
+        payload.message,
+      );
+      setCart(updatedCart);
+      setPendingConfirmationId("");
+      setPreview(null);
+    } catch (error) {
+      appendOrderingResult(
+        `Add ${option.dish_name} from ${option.restaurant_name} to my cart`,
+        error instanceof Error
+          ? error.message
+          : "The dish could not be added to your cart.",
+      );
+    } finally {
+      setBusy(false);
     }
   }
 
   async function sendMessage(text: string) {
     const content = text.trim();
-    if (!content || !accessToken || busy) {
+    if (!content || !accessToken || busy || cartBusy) {
       return;
     }
 
@@ -230,7 +413,7 @@ export default function ChatAgent() {
         .slice(-12)
         .map(({ role, content: historyContent }) => ({
           role,
-          content: historyContent,
+          content: historyContent.slice(-1_000),
         }));
       const response = await fetch("/api/chat", {
         method: "POST",
@@ -420,9 +603,67 @@ export default function ChatAgent() {
     }
   }
 
+  async function removeCartItem(dishId: string) {
+    const previousCart = cart;
+    if (!previousCart || !accessToken || busy || cartBusy) {
+      return;
+    }
+
+    const remainingItems = previousCart.items.filter(
+      (item) => item.dish_id !== dishId,
+    );
+    if (remainingItems.length === previousCart.items.length) {
+      return;
+    }
+
+    setCartError("");
+    setCart({
+      ...previousCart,
+      items: remainingItems,
+      total: remainingItems.reduce((sum, item) => sum + item.line_total, 0),
+    });
+    setCartBusy(true);
+
+    try {
+      const response = await fetch("/api/cart", {
+        method: "DELETE",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({ dish_id: dishId }),
+      });
+      const result: unknown = await response.json().catch(() => null);
+      const payload = eventValue(result) ? result : null;
+      if (!response.ok) {
+        throw new Error(
+          typeof payload?.error === "string"
+            ? payload.error
+            : "The cart item could not be removed.",
+        );
+      }
+      const updatedCart = cartValue(payload?.cart);
+      if (updatedCart === undefined) {
+        throw new Error("The cart update returned an invalid response.");
+      }
+      setCart(updatedCart);
+      setPendingConfirmationId("");
+      setPreview(null);
+    } catch (error) {
+      setCart(previousCart);
+      setCartError(
+        error instanceof Error
+          ? error.message
+          : "The cart item could not be removed.",
+      );
+    } finally {
+      setCartBusy(false);
+    }
+  }
+
   function submitMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    void sendMessage(message);
+    void sendOrderingMessage(message);
   }
 
   return (
@@ -438,84 +679,7 @@ export default function ChatAgent() {
         </p>
       </div>
 
-      {!accessToken ? (
-        <form className="chat-profile-form" onSubmit={startChat}>
-          <div className="chat-profile-copy">
-            <h3>Set your food profile</h3>
-            <p>
-              This demo creates an evaluation account with the choices below.
-              Your diet and allergen restrictions are enforced by the server.
-            </p>
-          </div>
-          <div className="chat-profile-fields">
-            <label>
-              Home city
-              <select
-                required
-                value={city}
-                onChange={(event) => {
-                  const value = event.target.value;
-                  setCity(value === "" || isRestaurantCity(value) ? value : "");
-                }}
-              >
-                <option value="">Choose a city</option>
-                {RESTAURANT_CITIES.map((option) => (
-                  <option value={option} key={option}>
-                    {option}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Diet
-              <select
-                required
-                value={diet}
-                onChange={(event) => {
-                  const value = event.target.value;
-                  setDiet(value === "" || isDietPreference(value) ? value : "");
-                }}
-              >
-                <option value="">Choose a diet</option>
-                {DIET_PREFERENCES.map((option) => (
-                  <option value={option} key={option}>
-                    {dietLabels[option]}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-          <fieldset className="chat-allergen-fieldset">
-            <legend>Avoid these allergens</legend>
-            <div className="chat-allergen-list">
-              {ALLERGENS.map((allergen) => (
-                <label className="chat-allergen-choice" key={allergen}>
-                  <input
-                    type="checkbox"
-                    checked={allergens.includes(allergen)}
-                    onChange={(event) => {
-                      if (isAllergen(event.target.value)) {
-                        toggleAllergen(event.target.value);
-                      }
-                    }}
-                    value={allergen}
-                  />
-                  {allergenLabels[allergen]}
-                </label>
-              ))}
-            </div>
-          </fieldset>
-          {profileError && (
-            <p className="chat-error" role="alert">
-              {profileError}
-            </p>
-          )}
-          <button className="chat-primary-button" disabled={profileBusy}>
-            {profileBusy ? "Preparing your profile…" : "Start a chat"}
-          </button>
-        </form>
-      ) : (
-        <div className="chat-workspace">
+      <div className="chat-workspace">
           <section className="chat-conversation" aria-label="Chat with Twiggy">
             <div className="chat-messages" aria-live="polite">
               {messages.map((item) => (
@@ -554,9 +718,113 @@ export default function ChatAgent() {
                       </ul>
                     </details>
                   )}
+                  {item.options && item.options.length > 0 && (
+                    <div className="chat-dish-results">
+                      <div
+                        className="chat-order-choices"
+                        aria-label="Add one of the top three dishes"
+                      >
+                        <p className="chat-result-label">
+                          Choose a dish to add
+                        </p>
+                        {item.options.slice(0, 3).map((option) => (
+                          <button
+                            className="chat-dish-choice"
+                            type="button"
+                            key={option.dish_id}
+                            disabled={busy || cartBusy}
+                            onClick={() =>
+                              void selectDish(option, item.optionRequest ?? "")
+                            }
+                          >
+                            <span>
+                              <strong>{option.dish_name}</strong>
+                              <span>
+                                {option.restaurant_name} · ₹{option.price}
+                              </span>
+                            </span>
+                            <span className="chat-dish-choice-detail">
+                              {option.dish_rating.toFixed(1)}/5 ·{" "}
+                              {option.spice_label}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                      <div className="chat-full-matches">
+                        <h4>All matching dishes</h4>
+                        <ul>
+                          {item.options.map((option) => (
+                            <li key={option.dish_id}>
+                              <span className="chat-match-main">
+                                <strong>{option.dish_name}</strong>
+                                <span>{option.restaurant_name}</span>
+                              </span>
+                              <span className="chat-match-price">
+                                ₹{option.price}
+                              </span>
+                              <span className="chat-match-detail">
+                                Dish {option.dish_rating.toFixed(1)}/5 ·
+                                Restaurant{" "}
+                                {option.restaurant_rating.toFixed(1)}/5 ·{" "}
+                                {option.spice_label}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    </div>
+                  )}
                 </article>
               ))}
             </div>
+            {!hasStarted && (
+              <div className="chat-craving-suggestions">
+                <p className="chat-suggestion-intro">
+                  {suggestionsLoading
+                    ? "Finding ideas that fit your profile…"
+                    : suggestionMessage}
+                </p>
+                {suggestions.length > 0 && (
+                  <div className="chat-suggestion-list">
+                    {suggestions.map((option) => (
+                      <button
+                        className="chat-suggestion-button"
+                        type="button"
+                        key={option.dish_id}
+                        disabled={busy || cartBusy}
+                        onClick={() =>
+                          void sendOrderingMessage(
+                            `Find me ${option.dish_name}`,
+                          )
+                        }
+                      >
+                        <strong>{option.dish_name}</strong>
+                        <span>
+                          {option.restaurant_name} · ₹{option.price}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {suggestionError && (
+                  <p className="chat-suggestion-error" role="alert">
+                    {suggestionError}
+                  </p>
+                )}
+                <button
+                  className="chat-other-button"
+                  type="button"
+                  onClick={() => messageInput.current?.focus()}
+                >
+                  Other — type your own request
+                </button>
+              </div>
+            )}
+            {busy && (
+              <p className="chat-request-status" role="status">
+                Twiggy is checking the menu…
+              </p>
+            )}
             {preview && pendingConfirmationId && (
               <div className="chat-preview" aria-labelledby="chat-preview-title">
                 <div className="chat-preview-heading">
@@ -584,7 +852,7 @@ export default function ChatAgent() {
                 <button
                   className="chat-confirm-button"
                   type="button"
-                  disabled={busy}
+                  disabled={busy || cartBusy}
                   onClick={() => void sendMessage("yes")}
                 >
                   Yes, place this order
@@ -597,16 +865,17 @@ export default function ChatAgent() {
               </label>
               <textarea
                 id="chat-message"
+                ref={messageInput}
                 rows={2}
                 maxLength={1_000}
                 placeholder="Try “Find me a mild vegetarian lunch under ₹300”…"
                 value={message}
-                disabled={busy}
+                disabled={busy || cartBusy}
                 onChange={(event) => setMessage(event.target.value)}
               />
               <button
                 className="chat-primary-button"
-                disabled={busy || !message.trim()}
+                disabled={busy || cartBusy || !message.trim()}
               >
                 {busy ? "Thinking…" : "Send"}
               </button>
@@ -617,7 +886,11 @@ export default function ChatAgent() {
             </p>
           </section>
 
-          <aside className="chat-cart-panel" aria-labelledby="chat-cart-title">
+          <aside
+            className="chat-cart-panel"
+            aria-labelledby="chat-cart-title"
+            aria-busy={cartBusy}
+          >
             <div className="chat-cart-heading">
               <div className="chat-cart-mark" aria-hidden="true">
                 <svg viewBox="0 0 40 40">
@@ -633,10 +906,24 @@ export default function ChatAgent() {
                 </h3>
               </div>
             </div>
-            {!cart || cart.items.length === 0 ? (
-              <p className="chat-cart-empty">
-                Ask for a dish or restaurant and I’ll keep your cart up to date.
+            {cartError && (
+              <p className="chat-cart-error" role="alert">
+                {cartError}
               </p>
+            )}
+            {!cart || cart.items.length === 0 ? (
+              <>
+                <p className="chat-cart-empty">
+                  Ask for a dish or restaurant and I’ll keep your cart up to
+                  date.
+                </p>
+                {cart && (
+                  <div className="chat-cart-total" aria-live="polite">
+                    <span>Menu total</span>
+                    <strong>₹{cart.total}</strong>
+                  </div>
+                )}
+              </>
             ) : (
               <>
                 <ul className="chat-cart-items">
@@ -646,10 +933,19 @@ export default function ChatAgent() {
                         <strong>{item.quantity} ×</strong> {item.name}
                       </span>
                       <span>₹{item.line_total}</span>
+                      <button
+                        className="chat-cart-remove"
+                        type="button"
+                        aria-label={`Remove ${item.name} from cart`}
+                        disabled={busy || cartBusy}
+                        onClick={() => void removeCartItem(item.dish_id)}
+                      >
+                        {cartBusy ? "Removing…" : "Remove"}
+                      </button>
                     </li>
                   ))}
                 </ul>
-                <div className="chat-cart-total">
+                <div className="chat-cart-total" aria-live="polite">
                   <span>Menu total</span>
                   <strong>₹{cart.total}</strong>
                 </div>
@@ -661,7 +957,6 @@ export default function ChatAgent() {
             )}
           </aside>
         </div>
-      )}
     </section>
   );
 }

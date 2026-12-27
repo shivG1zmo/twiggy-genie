@@ -10,6 +10,8 @@ import {
   type Restaurant,
   type RestaurantCity,
   type SpiceLevel,
+  SPICE_CATEGORY_LEVELS,
+  SPICE_CATEGORY_VALUES,
   SPICE_LEVELS,
 } from "../types/catalog";
 import type {
@@ -41,6 +43,7 @@ export interface RestaurantFilters {
   cuisine?: string;
   diet?: DietPreference;
   spiceLevel?: SpiceLevel;
+  spiceLevels?: readonly SpiceLevel[];
   allergens?: readonly Allergen[];
   maxDishPrice?: number;
   minRestaurantRating?: number;
@@ -140,6 +143,19 @@ export function parseRestaurantFilters(
       );
     }
     filters.spiceLevel = spiceLevel;
+  }
+
+  const requestedSpiceCategory = params.get("spice_category");
+  if (requestedSpiceCategory !== null) {
+    const spiceCategory = SPICE_CATEGORY_VALUES.find(
+      (candidate) => candidate === requestedSpiceCategory,
+    );
+    if (spiceCategory === undefined) {
+      throw new CommerceInputError(
+        `spice_category must be one of: ${SPICE_CATEGORY_VALUES.join(", ")}.`,
+      );
+    }
+    filters.spiceLevels = SPICE_CATEGORY_LEVELS[spiceCategory];
   }
 
   const requestedAllergens = params
@@ -345,6 +361,8 @@ export function searchRestaurants(
           matchesDiet(dish, filters.diet) &&
           (filters.spiceLevel === undefined ||
             dish.spice_level === filters.spiceLevel) &&
+          (filters.spiceLevels === undefined ||
+            filters.spiceLevels.includes(dish.spice_level)) &&
           matchesAllergens(dish, filters.allergens) &&
           (filters.maxDishPrice === undefined ||
             dish.price <= filters.maxDishPrice) &&

@@ -114,6 +114,38 @@ test("spice-level query filters dishes and rejects unsupported levels", () => {
   );
 });
 
+test("named spice categories map to matching catalog levels including zero", () => {
+  const categories = [
+    { value: "mild", levels: [0, 1, 2] },
+    { value: "medium", levels: [3] },
+    { value: "spicy", levels: [4] },
+    { value: "very_spicy", levels: [5] },
+  ] as const;
+
+  for (const { value, levels } of categories) {
+    const filters = parseRestaurantFilters(
+      new URLSearchParams({ spice_category: value }),
+    );
+    const matchingDishes = flattenDishes(searchRestaurants(filters));
+
+    assert.deepEqual(filters.spiceLevels, levels);
+    assert.ok(matchingDishes.length > 0);
+    assert.ok(
+      matchingDishes.every((dish) =>
+        levels.some((level) => level === dish.spice_level),
+      ),
+    );
+  }
+
+  assert.ok(
+    flattenDishes(
+      searchRestaurants(
+        parseRestaurantFilters(new URLSearchParams({ spice_category: "mild" })),
+      ),
+    ).some((dish) => dish.spice_level === 0),
+  );
+});
+
 test("normalizes allergen names and excludes every matching dish", () => {
   const allergen = getDishes().flatMap((dish) => dish.allergens)[0];
   assert.ok(allergen);

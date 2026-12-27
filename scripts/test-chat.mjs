@@ -15,7 +15,9 @@ const typescriptCompiler = join(
 );
 const sourceFiles = [
   join(repositoryRoot, "tests", "chat-agent.test.ts"),
+  join(repositoryRoot, "tests", "chat-ordering.test.ts"),
   join(repositoryRoot, "src", "lib", "chat-agent.ts"),
+  join(repositoryRoot, "src", "lib", "chat-ordering.ts"),
   join(repositoryRoot, "src", "lib", "user-commerce.ts"),
   join(repositoryRoot, "src", "lib", "commerce.ts"),
   join(repositoryRoot, "src", "lib", "catalog.ts"),
@@ -50,14 +52,21 @@ try {
   if (compile.status !== 0) {
     process.exitCode = compile.status ?? 1;
   } else {
-    const compiledTest = join(
-      outputDirectory,
-      "tests",
-      "chat-agent.test.js",
-    );
+    const compiledTests = [
+      join(
+        outputDirectory,
+        "tests",
+        "chat-agent.test.js",
+      ),
+      join(
+        outputDirectory,
+        "tests",
+        "chat-ordering.test.js",
+      ),
+    ];
     const runTests = spawnSync(
       process.execPath,
-      ["--conditions=react-server", "--test", compiledTest],
+      ["--conditions=react-server", "--test", ...compiledTests],
       {
         cwd: repositoryRoot,
         env: {
