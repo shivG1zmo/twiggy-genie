@@ -9,7 +9,7 @@ matters when comparing quality and real cost.
 npm install
 npm run dev
 ```
-
+Deployed: https://twiggy-genie-1-chi.vercel.app/
 Open [http://localhost:3000](http://localhost:3000). The health endpoint is
 available at [http://localhost:3000/api/health](http://localhost:3000/api/health).
 
