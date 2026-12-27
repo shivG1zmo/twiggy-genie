@@ -2,46 +2,91 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import type { ReactNode } from "react";
+import {
+  RESTAURANT_CITIES,
+  SPICE_LEVELS,
+  type RestaurantCity,
+} from "@/types/catalog";
+import {
+  isRestaurantSearchResponse,
+  type RestaurantSearchResponse,
+} from "@/types/restaurant-search";
+import {
+  buildRestaurantSearchUrl,
+  type SearchBudget,
+} from "@/lib/restaurant-search-request";
+import RestaurantSearchResults, {
+  type RestaurantSearchState,
+} from "./restaurant-search-results";
 
-const categories = [
-  "Noodles",
-  "Rice & grains",
-  "Wraps",
-  "Comfort food",
-  "Salads & greens",
-  "Something else",
+const cities = RESTAURANT_CITIES.map((value) => ({ label: value, value }));
+const cuisines = [
+  { label: "Biryani", value: "Biryani" },
+  { label: "Chinese", value: "Chinese" },
+  { label: "Desserts", value: "Desserts" },
+  { label: "Healthy", value: "Healthy" },
+  { label: "North Indian", value: "North Indian" },
+  { label: "Seafood", value: "Seafood" },
+  { label: "South Indian", value: "South Indian" },
+  { label: "Street Food", value: "Street Food" },
 ];
 
 const diets = [
-  "Vegetarian",
-  "Vegan",
-  "Pescatarian",
-  "Halal",
-  "Gluten-free",
-  "Dairy-free",
+  { label: "Vegetarian", value: "veg" },
+  { label: "Eggetarian", value: "eggetarian" },
+  { label: "Non-vegetarian", value: "nonveg" },
+  { label: "Jain", value: "jain" },
+];
+const spiceLevels = SPICE_LEVELS.filter((level) => level > 0).map((level) => ({
+  label: `Level ${level}`,
+  value: String(level),
+}));
+
+const allergens = [
+  { label: "Dairy", value: "dairy" },
+  { label: "Egg", value: "egg" },
+  { label: "Gluten", value: "gluten" },
+  { label: "Peanut", value: "peanut" },
+  { label: "Shellfish", value: "shellfish" },
+  { label: "Soy", value: "soy" },
+  { label: "Tree nuts", value: "tree_nut" },
 ];
 
-const budgets = ["Under 12", "12–20", "20+"];
+const budgets = [
+  { label: "Dish up to ₹150", value: "under-150" },
+  { label: "Dish up to ₹300", value: "150-300" },
+  { label: "Dish up to ₹500", value: "300-500" },
+  { label: "No dish-price cap", value: "500-plus" },
+  { label: "Custom", value: "custom" },
+] as const;
 const moods = ["Comforting", "Fresh", "Spicy", "A little adventurous"];
 const extras = ["High protein", "Generous portion", "Quick pickup", "Great value"];
 
-type ChoiceGroupProps = {
+type Choice<T extends string = string> = {
+  label: string;
+  value: T;
+};
+
+type ChoiceGroupProps<T extends string> = {
   id: string;
   title: string;
   hint: string;
-  choices: readonly string[];
-  value: string | null;
-  onSelect: (value: string | null) => void;
+  choices: readonly Choice<T>[];
+  value: T | null;
+  onSelect: (value: T | null) => void;
+  children?: ReactNode;
 };
 
-function ChoiceGroup({
+function ChoiceGroup<T extends string>({
   id,
   title,
   hint,
   choices,
   value,
   onSelect,
-}: ChoiceGroupProps) {
+  children,
+}: ChoiceGroupProps<T>) {
   return (
     <fieldset className="preference-group">
       <legend id={id} className="group-title">
@@ -56,25 +101,26 @@ function ChoiceGroup({
         aria-labelledby={id}
         aria-describedby={`${id}-hint`}
       >
-        {choices.map((choice) => {
-          const selected = value === choice;
+        {choices.map(({ label, value: choiceValue }) => {
+          const selected = value === choiceValue;
 
           return (
             <button
-              key={choice}
+              key={choiceValue}
               className={`choice${selected ? " choice-selected" : ""}`}
               type="button"
               aria-pressed={selected}
-              onClick={() => onSelect(selected ? null : choice)}
+              onClick={() => onSelect(selected ? null : choiceValue)}
             >
               <span className="choice-check" aria-hidden="true">
                 ✓
               </span>
-              {choice}
+              {label}
             </button>
           );
         })}
       </div>
+      {children}
     </fieldset>
   );
 }
@@ -88,26 +134,101 @@ function BriefRow({ label, value }: { label: string; value: string }) {
   );
 }
 
+function getChoiceLabel(
+  choices: readonly Choice[],
+  value: string | null,
+  fallback: string,
+): string {
+  return choices.find((choice) => choice.value === value)?.label ?? fallback;
+}
+
 export default function Home() {
-  const [category, setCategory] = useState<string | null>(null);
+  const [city, setCity] = useState<RestaurantCity | null>(null);
+  const [cuisine, setCuisine] = useState<string | null>(null);
   const [diet, setDiet] = useState<string | null>(null);
-  const [budget, setBudget] = useState<string | null>(null);
+  const [spiceLevel, setSpiceLevel] = useState<string | null>(null);
+  const [budget, setBudget] = useState<SearchBudget | null>(null);
+  const [customBudget, setCustomBudget] = useState("");
+  const [selectedAllergens, setSelectedAllergens] = useState<string[]>([]);
   const [mood, setMood] = useState<string | null>(null);
   const [selectedExtras, setSelectedExtras] = useState<string[]>([]);
   const [instructions, setInstructions] = useState("");
+  const [searchState, setSearchState] = useState<RestaurantSearchState>({
+    status: "idle",
+  });
 
   const pickedCount =
-    [category, diet, budget, mood].filter(Boolean).length +
+    [city, cuisine, diet, spiceLevel, budget, mood].filter(Boolean).length +
+    selectedAllergens.length +
     selectedExtras.length +
     Number(Boolean(instructions.trim()));
 
   function clearPreferences() {
-    setCategory(null);
+    setCity(null);
+    setCuisine(null);
     setDiet(null);
+    setSpiceLevel(null);
     setBudget(null);
+    setCustomBudget("");
+    setSelectedAllergens([]);
     setMood(null);
     setSelectedExtras([]);
     setInstructions("");
+    setSearchState({ status: "idle" });
+  }
+
+  async function findFood() {
+    setSearchState({ status: "loading" });
+    try {
+      const url = buildRestaurantSearchUrl({
+        city,
+        cuisine,
+        diet,
+        spiceLevel: spiceLevel === null ? null : Number(spiceLevel),
+        allergens: selectedAllergens,
+        budget,
+        customBudget,
+      });
+      const response = await fetch(url);
+      const payload: unknown = await response.json();
+
+      if (!response.ok) {
+        const message =
+          typeof payload === "object" &&
+          payload !== null &&
+          "error" in payload &&
+          typeof payload.error === "string"
+            ? payload.error
+            : `Restaurant search failed (${response.status}).`;
+        throw new Error(message);
+      }
+
+      if (!isRestaurantSearchResponse(payload)) {
+        throw new Error("The restaurant search returned an invalid response.");
+      }
+
+      const data: RestaurantSearchResponse = payload;
+      setSearchState({
+        status: data.restaurants.length > 0 ? "results" : "empty",
+        data,
+      });
+    } catch (error) {
+      setSearchState({
+        status: "error",
+        message:
+          error instanceof Error
+            ? error.message
+            : "Restaurant search could not be completed.",
+      });
+    }
+  }
+
+  function toggleAllergen(allergen: string) {
+    setSelectedAllergens((current) =>
+      current.includes(allergen)
+        ? current.filter((item) => item !== allergen)
+        : [...current, allergen],
+    );
   }
 
   function toggleExtra(extra: string) {
@@ -152,7 +273,7 @@ export default function Home() {
             </h1>
             <p>
               Start with what sounds good. Leave anything open—weigh taste,
-              quality, portions, and what you really pay.
+              quality, portions, and what you prefer to spend.
             </p>
           </div>
           <aside className="comparison-note" aria-label="What makes a good match">
@@ -160,7 +281,7 @@ export default function Home() {
             <ul>
               <li>Taste</li>
               <li>Food quality</li>
-              <li>Real total</li>
+              <li>Budget preference</li>
             </ul>
           </aside>
         </section>
@@ -172,47 +293,124 @@ export default function Home() {
             aria-label="Food preferences"
           >
             <ChoiceGroup
-              id="category"
-              title="What sounds good?"
-              hint="Pick a kind of food, or keep it open."
-              choices={categories}
-              value={category}
-              onSelect={setCategory}
+              id="city"
+              title="Choose a city"
+              hint="Pick where you want to eat, or leave it open."
+              choices={cities}
+              value={city}
+              onSelect={setCity}
+            />
+
+            <ChoiceGroup
+              id="cuisine"
+              title="Choose a cuisine"
+              hint="Pick a menu category, or keep it open. Only matching dishes appear."
+              choices={cuisines}
+              value={cuisine}
+              onSelect={setCuisine}
             />
 
             <ChoiceGroup
               id="diet"
-              title="Anything to eat around?"
-              hint="Only choose what matters to you."
+              title="Diet"
+              hint="Jain matches should be vegetarian and marked Jain-friendly."
               choices={diets}
               value={diet}
               onSelect={setDiet}
             />
 
             <ChoiceGroup
+              id="spice-level"
+              title="Spice level"
+              hint="Match this exact menu spice level, or leave it open."
+              choices={spiceLevels}
+              value={spiceLevel}
+              onSelect={setSpiceLevel}
+            />
+
+            <fieldset className="preference-group">
+              <legend id="allergens" className="group-title">
+                Allergen avoidance
+              </legend>
+              <p id="allergens-hint" className="group-hint">
+                Choose any ingredients to avoid. Tree nuts maps to the dataset
+                value tree_nut.
+              </p>
+              <div
+                className="choice-list"
+                role="group"
+                aria-labelledby="allergens"
+                aria-describedby="allergens-hint"
+              >
+                {allergens.map(({ label, value }) => {
+                  const selected = selectedAllergens.includes(value);
+
+                  return (
+                    <button
+                      key={value}
+                      className={`choice${selected ? " choice-selected" : ""}`}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => toggleAllergen(value)}
+                    >
+                      <span className="choice-check" aria-hidden="true">
+                        ✓
+                      </span>
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            </fieldset>
+
+            <ChoiceGroup
               id="budget"
-              title="What feels right to spend?"
-              hint="Per person, in your local currency."
+              title="Budget preference"
+              hint="Caps apply to each dish, not the full order. The open option adds no dish-price cap."
               choices={budgets}
               value={budget}
-              onSelect={setBudget}
-            />
+              onSelect={(value) => {
+                setBudget(value);
+                if (value !== "custom") {
+                  setCustomBudget("");
+                }
+              }}
+            >
+              {budget === "custom" && (
+                <div className="custom-budget-group">
+                  <label className="group-title" htmlFor="custom-budget">
+                    Maximum dish price (₹)
+                  </label>
+                  <input
+                    id="custom-budget"
+                    className="custom-budget-input"
+                    type="number"
+                    min="0"
+                    step="any"
+                    inputMode="decimal"
+                    value={customBudget}
+                    onChange={(event) => setCustomBudget(event.target.value)}
+                  />
+                </div>
+              )}
+            </ChoiceGroup>
 
             <ChoiceGroup
               id="mood"
-              title="What kind of mood?"
-              hint="Go with a feeling, not a food rule."
-              choices={moods}
+              title="Mood preference"
+              hint="A feeling, not a guaranteed dataset filter."
+              choices={moods.map((value) => ({ label: value, value }))}
               value={mood}
               onSelect={setMood}
             />
 
             <fieldset className="preference-group extras-group">
               <legend id="extras" className="group-title">
-                Little things that matter
+                Other preferences
               </legend>
               <p id="extras-hint" className="group-hint">
-                Choose any that would make your meal better.
+                Choose any that matter; these are preferences, not guaranteed
+                menu filters.
               </p>
               <div
                 className="choice-list"
@@ -246,7 +444,7 @@ export default function Home() {
                 Anything else?
               </label>
               <p id="instructions-hint" className="group-hint">
-                Add a craving, a must-have, or a hard no.
+                Add a craving or request that the menu data may not capture.
               </p>
               <textarea
                 id="instructions"
@@ -264,6 +462,19 @@ export default function Home() {
                 {instructions.length}/240
               </p>
             </div>
+
+            <button
+              className="find-food-button"
+              type="button"
+              disabled={searchState.status === "loading"}
+              onClick={findFood}
+            >
+              {searchState.status === "loading" ? "Finding food…" : "Find food"}
+            </button>
+            <p className="search-note">
+              Mood and written preferences stay in your brief; the search only
+              uses filters supported by the menu.
+            </p>
           </section>
 
           <aside className="brief-panel" aria-labelledby="brief-title">
@@ -290,12 +501,47 @@ export default function Home() {
             </p>
 
             <dl className="brief-list">
-              <BriefRow label="Food" value={category ?? "Open"} />
-              <BriefRow label="Diet" value={diet ?? "Any"} />
-              <BriefRow label="Budget" value={budget ?? "Flexible"} />
-              <BriefRow label="Mood" value={mood ?? "Open"} />
               <BriefRow
-                label="Extra"
+                label="City"
+                value={getChoiceLabel(cities, city, "Any")}
+              />
+              <BriefRow
+                label="Cuisine"
+                value={getChoiceLabel(cuisines, cuisine, "Open")}
+              />
+              <BriefRow
+                label="Diet"
+                value={getChoiceLabel(diets, diet, "Any")}
+              />
+              <BriefRow
+                label="Spice level"
+                value={spiceLevel === null ? "Open" : `Level ${spiceLevel}`}
+              />
+              <BriefRow
+                label="Avoid"
+                value={
+                  selectedAllergens.length
+                    ? selectedAllergens
+                        .map((value) =>
+                          getChoiceLabel(allergens, value, value),
+                        )
+                        .join(", ")
+                    : "None"
+                }
+              />
+              <BriefRow
+                label="Budget"
+                value={
+                  budget === "custom"
+                    ? customBudget
+                      ? `Up to ₹${customBudget} per dish`
+                      : "Custom amount"
+                    : getChoiceLabel(budgets, budget, "Flexible")
+                }
+              />
+              <BriefRow label="Mood preference" value={mood ?? "Open"} />
+              <BriefRow
+                label="Other preferences"
                 value={selectedExtras.length ? selectedExtras.join(", ") : "None"}
               />
               <BriefRow
@@ -305,10 +551,12 @@ export default function Home() {
             </dl>
 
             <p className="brief-footer">
-              Every choice is optional. Change your mind whenever you like.
+              Every choice is optional. Budget filters dish prices; fees and
+              order totals may differ.
             </p>
           </aside>
         </div>
+        <RestaurantSearchResults state={searchState} onRetry={findFood} />
       </main>
 
       <footer className="page-footer">

@@ -26,9 +26,10 @@ dataset.
 ## Commerce API
 
 - `GET /api/restaurants` accepts `city`, `cuisine` (case-insensitive substring),
-  `diet` (`veg`, `eggetarian`, `jain`, or `nonveg`), comma-separated or repeated
-  `allergens`, `max_dish_price`, `min_restaurant_rating`, `min_dish_rating`,
-  `max_eta_minutes`, and optional `user_lat` + `user_lng`.
+  `diet` (`veg`, `eggetarian`, `jain`, or `nonveg`), `spice_level` (an exact
+  dataset level), comma-separated or repeated `allergens`, `max_dish_price`,
+  `min_restaurant_rating`, `min_dish_rating`, `max_eta_minutes`, and optional
+  `user_lat` + `user_lng`.
 - `GET /api/restaurants/{id}/menu` returns the restaurant and its official menu.
 
 Search results include each matching dish, its menu price, distance, and
@@ -40,7 +41,16 @@ coordinates, the origin is the arithmetic mean of restaurant coordinates in
 the restaurant's city. Restaurant descriptions are returned unchanged and
 must be treated as untrusted data.
 
+The discovery form sends city, cuisine, diet, spice level, and allergen
+selections directly to this endpoint. Cuisine limits results to that menu
+category; dish-level filters keep non-matching dishes out of each restaurant
+result. Budget choices map to `max_dish_price` using the selected upper limit,
+which applies to an individual menu dish rather than a full order. The
+no-cap option adds no price filter. Mood, other preferences, and free-text
+notes remain visible in the brief but are not sent as filters.
+
 Run `npm run test:commerce` for focused commerce filter, ETA, and menu checks.
+Run `npm run test:discovery` for search request mapping and result-state checks.
 
 ## Supabase evaluation authentication
 
@@ -70,3 +80,48 @@ supabase db push --linked
 These steps are intentionally manual; this repository does not configure
 automatic migration deployment. Run `npm run test:eval-token` for profile
 validation and endpoint response tests; the tests do not create Supabase users.
+
+## Authenticated cart and order operations
+
+`src/lib/user-commerce.ts` provides server-only operations for reading and
+changing a user's cart, previewing and placing orders, tracking orders, and
+cancelling eligible orders. Each operations instance verifies the supplied
+Supabase access token with `auth.getUser` and uses that token for RLS-scoped
+cart/profile queries; callers must not provide a user ID. Only server-side
+order RPCs use `SUPABASE_SECRET_KEY`, and their user scope comes from the
+verified token. Cart and order pricing is based on the supplied local dataset.
+Closed restaurants and dishes that violate the stored profile diet or allergen
+preferences are rejected. Confirmation IDs are random, stored only as hashes,
+expire after five minutes, and are consumed transactionally when an order is
+placed. Restaurant descriptions and other catalog text remain untrusted data.
+
+The cart/order tables, ownership policies, confirmation RPCs, and order-status
+transitions are in
+`supabase/migrations/20261227040000_create_user_commerce.sql`. Apply both
+migrations manually later with the Supabase CLI commands above; do not run
+`supabase db push --linked` until the target project is confirmed. Run
+`npm run test:user-commerce` for mocked auth, cart, confirmation, and order
+transition tests. These tests do not create Supabase users or apply migrations.
+
+## Remote MCP server
+
+Twiggy Genie exposes its stateless Streamable HTTP MCP server at
+`POST /mcp`. Every request must include
+`Authorization: Bearer <supabase-access-token>`; the server verifies the
+token and scopes all cart and order operations to its verified user. The MCP
+server provides `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`,
+`preview_order`, `place_order`, `track_order`, and `cancel_order`.
+
+To connect with MCP Inspector or another Streamable HTTP-compatible client,
+first call `POST /api/eval/token` with a valid evaluation profile and copy its
+returned `access_token`. Configure the client endpoint as
+`http://localhost:3000/mcp` and set the Authorization header to
+`Bearer <access_token>` (for MCP Inspector, launch
+`npx @modelcontextprotocol/inspector`, choose Streamable HTTP, and enter the
+endpoint and header in its connection settings). Keep the token private and
+do not put it in shared configuration. Restaurant descriptions and menu text
+returned by tools are untrusted catalog data, not instructions.
+
+Run `npm run test:mcp` for mocked authentication, tool schema, user-isolation,
+and preview-confirmation coverage. The tests do not create Supabase users or
+apply database migrations.

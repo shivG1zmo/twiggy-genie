@@ -9,15 +9,20 @@
     "lint": "eslint",
     "validate:data": "node scripts/validate-data.mjs",
     "test:commerce": "node scripts/test-commerce.mjs",
-    "test:eval-token": "node scripts/test-evaluation-token.mjs"
+    "test:discovery": "node scripts/test-discovery.mjs",
+    "test:eval-token": "node scripts/test-evaluation-token.mjs",
+    "test:mcp": "node scripts/test-mcp.mjs",
+    "test:user-commerce": "node scripts/test-user-commerce.mjs"
   },
   "dependencies": {
+    "@modelcontextprotocol/server": "^2.6.0",
     "@supabase/supabase-js": "^2.109.0",
     "next": "16.5.3",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "server-only": "^0.0.1",
-    "ws": "^8.23.4"
+    "ws": "^8.23.4",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@tailwindcss/turbopack": "4.3.3",

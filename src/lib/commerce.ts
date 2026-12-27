@@ -9,7 +9,17 @@ import {
   type Dish,
   type Restaurant,
   type RestaurantCity,
+  type SpiceLevel,
+  SPICE_LEVELS,
 } from "../types/catalog";
+import type {
+  DishWithEstimate,
+  RestaurantWithMatches,
+} from "../types/restaurant-search";
+export type {
+  DishWithEstimate,
+  RestaurantWithMatches,
+} from "../types/restaurant-search";
 import {
   getDishes,
   getMenuByRestaurantId,
@@ -30,6 +40,7 @@ export interface RestaurantFilters {
   city?: RestaurantCity;
   cuisine?: string;
   diet?: DietPreference;
+  spiceLevel?: SpiceLevel;
   allergens?: readonly Allergen[];
   maxDishPrice?: number;
   minRestaurantRating?: number;
@@ -37,18 +48,6 @@ export interface RestaurantFilters {
   maxEtaMinutes?: number;
   userLatitude?: number;
   userLongitude?: number;
-}
-
-export interface DishWithEstimate extends Dish {
-  distance_km: number;
-  eta_minutes: number;
-}
-
-export interface RestaurantWithMatches {
-  restaurant: Restaurant;
-  distance_km: number;
-  eta_minutes: number;
-  dishes: DishWithEstimate[];
 }
 
 export class CommerceInputError extends Error {
@@ -125,6 +124,22 @@ export function parseRestaurantFilters(
       );
     }
     filters.diet = matchingDiet;
+  }
+
+  const requestedSpiceLevel = parseNumber(params, "spice_level", {
+    min: Math.min(...SPICE_LEVELS),
+    max: Math.max(...SPICE_LEVELS),
+  });
+  if (requestedSpiceLevel !== undefined) {
+    const spiceLevel = SPICE_LEVELS.find(
+      (candidate) => candidate === requestedSpiceLevel,
+    );
+    if (spiceLevel === undefined) {
+      throw new CommerceInputError(
+        `spice_level must be one of: ${SPICE_LEVELS.join(", ")}.`,
+      );
+    }
+    filters.spiceLevel = spiceLevel;
   }
 
   const requestedAllergens = params
@@ -242,11 +257,31 @@ function matchesDiet(dish: Dish, diet: DietPreference | undefined): boolean {
     case "jain":
       return dish.veg_type === "veg" && dish.jain_friendly;
     case "nonveg":
+      return dish.veg_type === "nonveg";
     case undefined:
       return true;
     default:
       return false;
   }
+}
+
+function matchesCuisine(
+  restaurant: Restaurant,
+  dish: Dish,
+  cuisine: string | undefined,
+): boolean {
+  if (!cuisine) {
+    return true;
+  }
+  if (!restaurant.cuisine.toLowerCase().includes(cuisine.toLowerCase())) {
+    return false;
+  }
+
+  // Dish records have no cuisine field; Biryani dishes are identifiable by name.
+  return (
+    restaurant.cuisine.toLowerCase() !== "biryani" ||
+    dish.name.toLowerCase().includes("biryani")
+  );
 }
 
 function matchesAllergens(
@@ -286,12 +321,6 @@ export function searchRestaurants(
       return [];
     }
     if (
-      filters.cuisine &&
-      !restaurant.cuisine.toLowerCase().includes(filters.cuisine.toLowerCase())
-    ) {
-      return [];
-    }
-    if (
       filters.minRestaurantRating !== undefined &&
       restaurant.rating < filters.minRestaurantRating
     ) {
@@ -312,7 +341,10 @@ export function searchRestaurants(
     const matchingDishes = (dishesByRestaurant.get(restaurant.id) ?? [])
       .filter(
         (dish) =>
+          matchesCuisine(restaurant, dish, filters.cuisine) &&
           matchesDiet(dish, filters.diet) &&
+          (filters.spiceLevel === undefined ||
+            dish.spice_level === filters.spiceLevel) &&
           matchesAllergens(dish, filters.allergens) &&
           (filters.maxDishPrice === undefined ||
             dish.price <= filters.maxDishPrice) &&

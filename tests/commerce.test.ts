@@ -47,13 +47,15 @@ test("applies city, cuisine, restaurant rating, dish rating, and price filters",
   }
 });
 
-test("enforces veg, eggetarian, jain, and unrestricted nonveg preferences", () => {
+test("enforces veg, eggetarian, jain, and nonveg preferences on mixed menus", () => {
+  const mixedMenu = getRestaurantMenu("R001");
+  assert.ok(mixedMenu);
   const vegDishes = flattenDishes(searchRestaurants({ diet: "veg" }));
   const eggDishes = flattenDishes(
     searchRestaurants({ diet: "eggetarian" }),
   );
   const jainDishes = flattenDishes(searchRestaurants({ diet: "jain" }));
-  const unrestrictedDishes = flattenDishes(
+  const nonvegDishes = flattenDishes(
     searchRestaurants({ diet: "nonveg" }),
   );
 
@@ -71,7 +73,45 @@ test("enforces veg, eggetarian, jain, and unrestricted nonveg preferences", () =
       (dish) => dish.veg_type === "veg" && dish.jain_friendly,
     ),
   );
-  assert.equal(unrestrictedDishes.length, getDishes().length);
+  assert.ok(nonvegDishes.length > 0);
+  assert.ok(nonvegDishes.every((dish) => dish.veg_type === "nonveg"));
+  const mixedMenuMatch = searchRestaurants({
+    city: mixedMenu.restaurant.city,
+    diet: "nonveg",
+  }).find((result) => result.restaurant.id === mixedMenu.restaurant.id);
+  assert.ok(mixedMenuMatch);
+  assert.ok(mixedMenuMatch.dishes.length < mixedMenu.dishes.length);
+  assert.ok(mixedMenuMatch.dishes.every((dish) => dish.veg_type === "nonveg"));
+});
+
+test("cuisine filtering returns only matching dishes from matching menus", () => {
+  const results = searchRestaurants({ cuisine: "Biryani" });
+
+  assert.ok(results.length > 0);
+  for (const result of results) {
+    assert.equal(result.restaurant.cuisine, "Biryani");
+    assert.ok(
+      result.dishes.every((dish) =>
+        dish.name.toLowerCase().includes("biryani"),
+      ),
+    );
+  }
+});
+
+test("spice-level query filters dishes and rejects unsupported levels", () => {
+  const filters = parseRestaurantFilters(
+    new URLSearchParams({ spice_level: "5" }),
+  );
+  assert.equal(filters.spiceLevel, 5);
+  assert.ok(
+    flattenDishes(searchRestaurants(filters)).every(
+      (dish) => dish.spice_level === 5,
+    ),
+  );
+  assert.throws(
+    () => parseRestaurantFilters(new URLSearchParams({ spice_level: "2.5" })),
+    /spice_level must be one of/,
+  );
 });
 
 test("normalizes allergen names and excludes every matching dish", () => {
