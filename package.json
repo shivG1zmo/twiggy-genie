@@ -18,7 +18,9 @@
     "test:mcp": "node scripts/test-mcp.mjs",
     "test:user-commerce": "node scripts/test-user-commerce.mjs",
     "test:order-flow": "node scripts/test-order-flow.mjs",
-    "test:chat": "node scripts/test-chat.mjs"
+    "test:chat": "node scripts/test-chat.mjs",
+    "test:eval-intents": "node --test tests/eval-intents.test.mjs",
+    "eval:intents": "node scripts/eval-intents.mjs"
   },
   "dependencies": {
     "@google/genai": "^3.12.0",

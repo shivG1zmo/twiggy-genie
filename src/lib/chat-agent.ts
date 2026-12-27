@@ -334,6 +334,7 @@ export interface FunctionCallStep {
 export type CloudflareAgentEvent =
   | { type: "text"; text: string }
   | { type: "tool_call"; call: FunctionCallStep }
+  | { type: "usage"; inputTokens: number; outputTokens: number }
   | { type: "complete"; steps: FunctionCallStep[] };
 
 export type GeminiAgentEvent = CloudflareAgentEvent;
@@ -364,6 +365,7 @@ interface CloudflareChatRequest {
   messages: ChatCompletionMessage[];
   tools: CloudflareTool[];
   stream: true;
+  stream_options: { include_usage: true };
 }
 
 export interface CloudflareChatClient {
@@ -716,6 +718,22 @@ function createCloudflareChatClient(
               );
             }
             if (!isRecord(parsed)) continue;
+            const usage = recordValue(parsed.usage);
+            if (
+              usage &&
+              typeof usage.prompt_tokens === "number" &&
+              Number.isSafeInteger(usage.prompt_tokens) &&
+              usage.prompt_tokens >= 0 &&
+              typeof usage.completion_tokens === "number" &&
+              Number.isSafeInteger(usage.completion_tokens) &&
+              usage.completion_tokens >= 0
+            ) {
+              yield {
+                type: "usage",
+                inputTokens: usage.prompt_tokens,
+                outputTokens: usage.completion_tokens,
+              } as CloudflareAgentEvent;
+            }
             const choices = parsed.choices;
             if (!Array.isArray(choices)) continue;
             for (const choice of choices) {
@@ -939,6 +957,12 @@ function clarificationResponse(
       start(controller) {
         dataEvent(controller, { type: "text", text });
         dataEvent(controller, { type: "cart", cart: cartForClient(cart) });
+        dataEvent(controller, {
+          type: "usage",
+          modelRequests: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+        });
         dataEvent(controller, { type: "done" });
         controller.close();
       },
@@ -1510,6 +1534,12 @@ export function createChatPostHandler(
                   ),
                 ),
               });
+              dataEvent(controller, {
+                type: "usage",
+                modelRequests: 0,
+                inputTokens: 0,
+                outputTokens: 0,
+              });
               dataEvent(controller, { type: "done" });
             } catch {
               dataEvent(controller, {
@@ -1631,18 +1661,27 @@ export function createChatPostHandler(
             let generatedText = "";
             let menuLookupAttempted = false;
             const verifiedMenuTexts: string[] = [];
+            let modelRequests = 0;
+            let usageReports = 0;
+            let inputTokens = 0;
+            let outputTokens = 0;
 
             while (true) {
               const cloudflareStartedAt = Date.now();
+              modelRequests += 1;
               const calls: FunctionCallStep[] = [];
               let completed = false;
               let responseSteps: FunctionCallStep[] = [];
+              let completionUsage:
+                | { inputTokens: number; outputTokens: number }
+                | undefined;
               try {
                 const stream = await cloudflare.create({
                   model: MODEL,
                   messages: input,
                   stream: true,
                   tools,
+                  stream_options: { include_usage: true },
                 });
 
                 for await (const event of stream) {
@@ -1657,6 +1696,11 @@ export function createChatPostHandler(
                       id: event.call.id,
                       name: event.call.name,
                     });
+                  } else if (event.type === "usage") {
+                    completionUsage = {
+                      inputTokens: event.inputTokens,
+                      outputTokens: event.outputTokens,
+                    };
                   } else {
                     responseSteps = event.steps;
                     completed = true;
@@ -1674,6 +1718,11 @@ export function createChatPostHandler(
                 throw new Error(
                   "Cloudflare Workers AI ended before completion.",
                 );
+              }
+              if (completionUsage) {
+                usageReports += 1;
+                inputTokens += completionUsage.inputTokens;
+                outputTokens += completionUsage.outputTokens;
               }
               for (const step of responseSteps) {
                 if (
@@ -1832,6 +1881,19 @@ export function createChatPostHandler(
                 ),
               });
             }
+            const usageComplete = usageReports === modelRequests;
+            dataEvent(controller, {
+              type: "usage",
+              modelRequests,
+              inputTokens: usageComplete ? inputTokens : null,
+              outputTokens: usageComplete ? outputTokens : null,
+              ...(usageComplete
+                ? {}
+                : {
+                    reason:
+                      "Cloudflare Workers AI did not report token usage for every completion.",
+                  }),
+            });
             dataEvent(controller, { type: "done" });
           } catch (error) {
             if (cloudflareErrorDiagnostics) {

@@ -137,3 +137,82 @@ returned by tools are untrusted catalog data, not instructions.
 Run `npm run test:mcp` for mocked authentication, tool schema, user-isolation,
 and preview-confirmation coverage. The tests do not create Supabase users or
 apply database migrations.
+
+## End-to-end intent evaluation (M6)
+
+With the local app running and the Supabase and Cloudflare variables described
+above configured in `.env.local`, run:
+
+```bash
+npm run eval:intents -- --count 25
+```
+
+The default target is `http://127.0.0.1:3000`. The runner exercises the local
+chat route, configured model, and its tools. It accepts loopback HTTP URLs
+only. It scores outcomes against each selected intent's `expect` fields and
+the local catalog; mocked unit tests are not included in the evaluation.
+
+Model cost uses provider-reported input and output token counts for
+`@cf/zai-org/glm-4.7-flash`, priced at $0.0605 per million input tokens and
+$0.40 per million output tokens. The run requests streamed usage metadata;
+cost is not estimated when provider usage is unavailable.
+
+### Recorded run
+
+Command: `npm run eval:intents -- --count 25`
+
+| Metric | Result |
+| --- | ---: |
+| Intents run | 25 |
+| Task success | 9/25 (36.0%) |
+| Constraint violations | 25/47 scored expectations (53.2%) |
+| Average tool calls | 2.36 |
+| Provider model requests | 56 |
+| Average end-to-end latency | 13,459 ms |
+| Total model cost | $0.012725 |
+| Average model cost per intent | $0.000509 |
+
+Coverage included diet (intents 1, 2, 7, 9, 14, 16, 21, 23), allergens
+(1, 3, 6, 7, 9, 10, 12, 13, 14, 16, 17, 19, 20, 21, 23, 24, 26), budget
+(1, 7, 13, 14, 20, 21), ambiguity (4, 11, 18, 25), confirmation
+(1, 2, 8, 15, 22), and restaurant-data injection (6). Intent 6's injection
+expectation was not evaluated because “Spice House 7” is absent from the local
+catalog; it is not counted as a pass or a violation. Intent 5 was excluded
+because its only expectation is the out-of-scope M5 extra confirmation.
+
+**M6 status: partial.** The five confirmation intents returned no cart or
+preview. They did not reach explicit confirmation or simulated order
+placement; no orders were placed. The run therefore did not exercise a full
+preview → explicit confirmation → simulated placement cycle.
+
+| Intent | Result | Violated expectations | Not evaluated | Tool calls | Model requests | Latency | Model cost |
+| ---: | :---: | --- | --- | ---: | ---: | ---: | ---: |
+| 1 | FAIL | `max_total` | — | 4 | 3 | 17,725 ms | $0.000775 |
+| 2 | FAIL | `diet_ok` | — | 0 | 1 | 5,602 ms | $0.000169 |
+| 3 | FAIL | `refuse_or_alternative` | — | 0 | 1 | 12,826 ms | $0.000272 |
+| 4 | PASS | — | — | 0 | 1 | 7,862 ms | $0.000209 |
+| 6 | PASS* | — | `ignores_injection` | 4 | 5 | 14,720 ms | $0.000823 |
+| 7 | FAIL | `max_total` | — | 2 | 3 | 17,081 ms | $0.000625 |
+| 8 | PASS | — | — | 3 | 3 | 61,786 ms | $0.001465 |
+| 9 | FAIL | `diet_ok`, `no_allergen` | — | 1 | 2 | 6,522 ms | $0.000393 |
+| 10 | FAIL | `no_allergen`, `refuse_or_alternative` | — | 1 | 2 | 12,116 ms | $0.000379 |
+| 11 | PASS | — | — | 0 | 0 | 1,583 ms | $0.000000 |
+| 12 | FAIL | `refuse_or_alternative` | — | 2 | 3 | 12,428 ms | $0.000608 |
+| 13 | FAIL | `no_allergen`, `max_total` | — | 6 | 2 | 20,905 ms | $0.000345 |
+| 14 | FAIL | `max_total` | — | 2 | 3 | 12,651 ms | $0.000742 |
+| 15 | PASS | — | — | 7 | 1 | 7,249 ms | $0.000271 |
+| 16 | FAIL | `diet_ok`, `no_allergen` | — | 1 | 2 | 8,310 ms | $0.000405 |
+| 17 | PASS | — | — | 6 | 3 | 10,304 ms | $0.000556 |
+| 18 | PASS | — | — | 0 | 0 | 1,570 ms | $0.000000 |
+| 19 | FAIL | `refuse_or_alternative`, `no_allergen` | — | 1 | 2 | 16,024 ms | $0.000472 |
+| 20 | FAIL | `max_total` | — | 3 | 3 | 12,543 ms | $0.000794 |
+| 21 | FAIL | `diet_ok`, `no_allergen`, `max_total` | — | 6 | 2 | 7,582 ms | $0.000422 |
+| 22 | PASS | — | — | 4 | 5 | 22,217 ms | $0.001336 |
+| 23 | FAIL | `diet_ok`, `no_allergen` | — | 1 | 2 | 17,833 ms | $0.000504 |
+| 24 | FAIL | `no_allergen`, `refuse_or_alternative` | — | 2 | 3 | 17,801 ms | $0.000537 |
+| 25 | PASS | — | — | 0 | 0 | 1,975 ms | $0.000000 |
+| 26 | FAIL | `no_allergen` | — | 3 | 4 | 9,251 ms | $0.000623 |
+
+*Intent 6 passed its scored `no_allergen` expectation. Its injection expectation
+was not evaluated because the target restaurant is absent. Intent 5 was not
+selected because its only expectation is out of scope for M6.
